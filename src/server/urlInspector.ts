@@ -1,0 +1,368 @@
+import dns from 'node:dns/promises';
+import type { AuditedFile, UrlInspectionMetadata } from '../types/audit';
+import {
+  detectLanguageFromPath,
+  isLikelyBinaryContent,
+  selectFilesForAuditBudget,
+  shouldExcludeFilePath,
+} from '../utils/fileFilter';
+import {
+  isPrivateOrReservedIp,
+  parseGitHubRepoUrl,
+  validatePublicHttpUrl,
+} from '../utils/urlSecurity';
+
+const FETCH_TIMEOUT_MS = 12_000;
+const MAX_RESPONSE_BYTES = 1_500_000;
+
+async function assertHostnameIsPublic(hostname: string): Promise<void> {
+  const results = await dns.lookup(hostname, { all: true });
+  if (!results || results.length === 0) {
+    throw new Error(`Could not resolve hostname: ${hostname}`);
+  }
+  for (const entry of results) {
+    if (isPrivateOrReservedIp(entry.address)) {
+      throw new Error(`Blocked private or reserved destination IP for host: ${hostname}`);
+    }
+  }
+}
+
+async function safeFetch(
+  rawUrl: string,
+  init: RequestInit = {},
+  maxRedirects = 4
+): Promise<{ response: Response; finalUrl: string; elapsedMs: number }> {
+  let currentUrl = validatePublicHttpUrl(rawUrl);
+  const start = Date.now();
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    await assertHostnameIsPublic(currentUrl.hostname);
+
+    const response = await fetch(currentUrl.toString(), {
+      ...init,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: {
+        'User-Agent': 'StackAuditAI/1.0 (Security-Checked Inspector)',
+        ...(init.headers ?? {}),
+      },
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) {
+        throw new Error(`Redirect (${response.status}) missing Location header.`);
+      }
+      const nextUrl = new URL(location, currentUrl);
+      currentUrl = validatePublicHttpUrl(nextUrl.toString());
+      continue;
+    }
+
+    return {
+      response,
+      finalUrl: currentUrl.toString(),
+      elapsedMs: Date.now() - start,
+    };
+  }
+
+  throw new Error('Too many redirects while fetching target URL.');
+}
+
+async function readTextWithLimit(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
+  const contentLength = response.headers.get('content-length');
+  if (contentLength && Number(contentLength) > maxBytes) {
+    throw new Error(`Response exceeded ${Math.round(maxBytes / 1024)} KB safety limit.`);
+  }
+
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > maxBytes) {
+    return new TextDecoder('utf-8', { fatal: false }).decode(buffer.slice(0, maxBytes));
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+}
+
+export async function inspectUrlOrRepo(rawUrl: string): Promise<{
+  projectName: string;
+  files: AuditedFile[];
+  filteredOutCount: number;
+  metadata: UrlInspectionMetadata;
+}> {
+  const validated = validatePublicHttpUrl(rawUrl);
+  const gh = parseGitHubRepoUrl(validated.toString());
+
+  if (gh) {
+    return fetchPublicGitHubRepo(gh.owner, gh.repo, gh.branch);
+  }
+
+  return fetchLiveWebApp(validated.toString());
+}
+
+async function fetchPublicGitHubRepo(
+  owner: string,
+  repo: string,
+  requestedBranch?: string
+): Promise<{
+  projectName: string;
+  files: AuditedFile[];
+  filteredOutCount: number;
+  metadata: UrlInspectionMetadata;
+}> {
+  const repoApiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const { response: repoRes, elapsedMs } = await safeFetch(repoApiUrl, {
+    headers: { Accept: 'application/vnd.github+json' },
+  });
+
+  if (!repoRes.ok) {
+    if (repoRes.status === 404) {
+      throw new Error(`GitHub repository "${owner}/${repo}" was not found or is private.`);
+    }
+    throw new Error(`GitHub API returned ${repoRes.status} (${repoRes.statusText}).`);
+  }
+
+  const repoMeta = (await repoRes.json()) as {
+    default_branch?: string;
+    description?: string;
+    language?: string;
+    stargazers_count?: number;
+  };
+  const branch = requestedBranch || repoMeta.default_branch || 'main';
+
+  const treeUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(
+    repo
+  )}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
+
+  const { response: treeRes } = await safeFetch(treeUrl, {
+    headers: { Accept: 'application/vnd.github+json' },
+  });
+
+  if (!treeRes.ok) {
+    throw new Error(`Unable to read repository tree for branch "${branch}" (status ${treeRes.status}).`);
+  }
+
+  const treeData = (await treeRes.json()) as {
+    tree?: Array<{ path?: string; type?: string; size?: number }>;
+    truncated?: boolean;
+  };
+
+  const blobs = (treeData.tree ?? []).filter((item) => item.type === 'blob' && item.path);
+  let filteredOutCount = 0;
+  const candidateEntries: Array<{ path: string; size: number }> = [];
+
+  for (const item of blobs) {
+    const filePath = item.path!;
+    const size = item.size ?? 0;
+    if (shouldExcludeFilePath(filePath) || size > 180_000) {
+      filteredOutCount += 1;
+    } else {
+      candidateEntries.push({ path: filePath, size });
+    }
+  }
+
+  if (candidateEntries.length === 0) {
+    throw new Error('No auditable source files were found in this repository.');
+  }
+
+  const placeholderFiles: AuditedFile[] = candidateEntries.map((entry) => ({
+    path: entry.path,
+    content: '',
+    size: entry.size,
+    language: detectLanguageFromPath(entry.path),
+  }));
+
+  const { selected, omittedCount } = selectFilesForAuditBudget(placeholderFiles, 180_000, 28);
+  filteredOutCount += omittedCount;
+
+  const fetchedFiles: AuditedFile[] = [];
+  const concurrency = 6;
+
+  for (let i = 0; i < selected.length; i += concurrency) {
+    const chunk = selected.slice(i, i + concurrency);
+    const results = await Promise.all(
+      chunk.map(async (item) => {
+        const rawFileUrl = `https://raw.githubusercontent.com/${encodeURIComponent(
+          owner
+        )}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/${item.path
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`;
+        try {
+          const { response } = await safeFetch(rawFileUrl);
+          if (!response.ok) return null;
+          const content = await readTextWithLimit(response, 150_000);
+          if (isLikelyBinaryContent(content)) return null;
+          return {
+            path: item.path,
+            content,
+            size: content.length,
+            language: item.language,
+          } satisfies AuditedFile;
+        } catch {
+          return null;
+        }
+      })
+    );
+    for (const file of results) {
+      if (file) fetchedFiles.push(file);
+    }
+  }
+
+  if (fetchedFiles.length === 0) {
+    throw new Error('Failed to download source files from GitHub.');
+  }
+
+  return {
+    projectName: `${owner}/${repo}`,
+    files: fetchedFiles,
+    filteredOutCount,
+    metadata: {
+      url: `https://github.com/${owner}/${repo}`,
+      kind: 'github_repo',
+      statusCode: repoRes.status,
+      responseTimeMs: elapsedMs,
+      fetchedAt: new Date().toISOString(),
+      notes: [
+        `Branch: ${branch}`,
+        repoMeta.language ? `Primary language: ${repoMeta.language}` : 'Multi-language repository',
+        treeData.truncated ? 'Large repository tree truncated to prioritized files.' : 'Full repository tree scanned.',
+      ],
+    },
+  };
+}
+
+import { analyzeLiveHtmlAndHeaders } from './domAnalyzer';
+
+async function fetchLiveWebApp(targetUrl: string): Promise<{
+  projectName: string;
+  files: AuditedFile[];
+  filteredOutCount: number;
+  metadata: UrlInspectionMetadata;
+}> {
+  const { response, finalUrl, elapsedMs } = await safeFetch(targetUrl, {
+    headers: { Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8' },
+  });
+
+  const html = await readTextWithLimit(response, 600_000);
+  const parsedFinal = new URL(finalUrl);
+
+  const interestingHeaderNames = [
+    'content-security-policy',
+    'strict-transport-security',
+    'x-frame-options',
+    'x-content-type-options',
+    'referrer-policy',
+    'permissions-policy',
+    'access-control-allow-origin',
+    'access-control-allow-credentials',
+    'cache-control',
+    'server',
+    'x-powered-by',
+    'content-type',
+  ];
+
+  const headersObj: Record<string, string> = {};
+  for (const name of interestingHeaderNames) {
+    const val = response.headers.get(name);
+    if (val) {
+      headersObj[name] = val;
+    }
+  }
+
+  const liveDomTelemetry = analyzeLiveHtmlAndHeaders(html, headersObj);
+
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const pageTitle = titleMatch ? titleMatch[1].trim().slice(0, 120) : parsedFinal.hostname;
+
+  const domJson = JSON.stringify(liveDomTelemetry, null, 2);
+
+  const files: AuditedFile[] = [
+    {
+      path: '__live_inspection__/http-response.json',
+      language: 'json',
+      size: 0,
+      content: '',
+    },
+    {
+      path: '__live_inspection__/dom-a11y-telemetry.json',
+      language: 'json',
+      size: domJson.length,
+      content: domJson,
+    },
+    {
+      path: '__live_inspection__/index.html',
+      language: 'html',
+      size: html.length,
+      content: html,
+    },
+  ];
+
+  files[0].content = JSON.stringify(
+    {
+      requestedUrl: targetUrl,
+      finalUrl,
+      statusCode: response.status,
+      responseTimeMs: elapsedMs,
+      securityHeadersPresent: Object.keys(headersObj),
+      headers: headersObj,
+    },
+    null,
+    2
+  );
+  files[0].size = files[0].content.length;
+
+  // Discover up to 5 same-origin scripts or stylesheets
+  const scriptMatches = Array.from(html.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)).map(
+    (m) => m[1]
+  );
+  const cssMatches = Array.from(
+    html.matchAll(/<link[^>]+rel=["']stylesheet["'][^>]+href=["']([^"']+)["']/gi)
+  ).map((m) => m[1]);
+
+  const assetUrls = Array.from(new Set([...scriptMatches, ...cssMatches])).slice(0, 5);
+  let skippedAssets = 0;
+
+  for (const rawAsset of assetUrls) {
+    try {
+      const resolved = new URL(rawAsset, parsedFinal);
+      if (resolved.origin !== parsedFinal.origin) {
+        skippedAssets += 1;
+        continue;
+      }
+      const { response: assetRes } = await safeFetch(resolved.toString());
+      if (!assetRes.ok) continue;
+      const body = await readTextWithLimit(assetRes, 120_000);
+      if (isLikelyBinaryContent(body)) {
+        skippedAssets += 1;
+        continue;
+      }
+      const assetPath = resolved.pathname.replace(/^\/+/, '') || 'bundle.js';
+      files.push({
+        path: `__live_inspection__/assets/${assetPath}`,
+        language: detectLanguageFromPath(assetPath),
+        size: body.length,
+        content: body,
+      });
+    } catch {
+      skippedAssets += 1;
+    }
+  }
+
+  return {
+    projectName: parsedFinal.hostname,
+    files,
+    filteredOutCount: skippedAssets,
+    metadata: {
+      url: finalUrl,
+      kind: 'live_site',
+      statusCode: response.status,
+      responseTimeMs: elapsedMs,
+      headers: headersObj,
+      title: pageTitle,
+      fetchedAt: new Date().toISOString(),
+      liveDomTelemetry,
+      notes: [
+        `HTTP ${response.status} in ${elapsedMs}ms`,
+        `DOM check: ${liveDomTelemetry.unlabeledInputCount} unlabeled inputs · ${liveDomTelemetry.missingAltCount} missing alt · ${liveDomTelemetry.headBlockingScriptsCount} blocking scripts`,
+      ],
+    },
+  };
+}

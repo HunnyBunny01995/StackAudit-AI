@@ -1,0 +1,6 @@
+{
+  "name": "StackAudit AI",
+  "description": "Multi-disciplinary full-stack engineering, security, custom criteria, and domain-user persona auditing workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

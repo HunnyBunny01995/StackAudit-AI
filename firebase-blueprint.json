@@ -1,0 +1,149 @@
+{
+  "entities": {
+    "AuditRecord": {
+      "title": "AuditRecord",
+      "description": "Persisted multi-disciplinary StackAudit AI report owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["zip", "url", "paste"]
+        },
+        "detectedDomain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "overallHealthScore": {
+          "type": "integer"
+        },
+        "securityScore": {
+          "type": "integer"
+        },
+        "userReadinessScore": {
+          "type": "integer"
+        },
+        "categoryScores": {
+          "type": "object"
+        },
+        "technicalIssues": {
+          "type": "array"
+        },
+        "criteriaScorecard": {
+          "type": "array"
+        },
+        "personaReviews": {
+          "type": "array"
+        },
+        "liveDomTelemetry": {
+          "type": "object"
+        },
+        "filesAuditedCount": {
+          "type": "integer"
+        },
+        "filteredOutCount": {
+          "type": "integer"
+        },
+        "auditedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "projectName",
+        "sourceType",
+        "detectedDomain",
+        "summary",
+        "overallHealthScore",
+        "securityScore",
+        "userReadinessScore",
+        "categoryScores",
+        "technicalIssues",
+        "criteriaScorecard",
+        "personaReviews",
+        "filesAuditedCount",
+        "filteredOutCount",
+        "auditedAt",
+        "createdAt"
+      ]
+    },
+    "TeamRulebook": {
+      "title": "TeamRulebook",
+      "description": "Reusable team audit profile storing preset toggles, custom rules, and user personas.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "enabledPresetIds": {
+          "type": "array"
+        },
+        "customRules": {
+          "type": "array"
+        },
+        "personas": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "description",
+        "enabledPresetIds",
+        "customRules",
+        "personas",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/audits/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditRecord" },
+      "description": "Saved audit reports owned by the authenticated user."
+    },
+    "/rulebooks/{rulebookId}": {
+      "schema": { "$ref": "#/entities/TeamRulebook" },
+      "description": "Saved team rulebooks and persona packs owned by the authenticated user."
+    }
+  }
+}

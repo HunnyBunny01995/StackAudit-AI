@@ -1,0 +1,192 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidScore(val) {
+      return val is int && val >= 0 && val <= 100;
+    }
+
+    function isValidCategoryScores(scores) {
+      return scores is map
+        && scores.keys().hasAll(['security', 'architecture', 'databaseAndPerf', 'complianceAndQa', 'domainUx'])
+        && scores.keys().hasOnly(['security', 'architecture', 'databaseAndPerf', 'complianceAndQa', 'domainUx'])
+        && isValidScore(scores.security)
+        && isValidScore(scores.architecture)
+        && isValidScore(scores.databaseAndPerf)
+        && isValidScore(scores.complianceAndQa)
+        && isValidScore(scores.domainUx);
+    }
+
+    function isValidAuditRecord(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'projectName',
+          'sourceType',
+          'detectedDomain',
+          'summary',
+          'overallHealthScore',
+          'securityScore',
+          'userReadinessScore',
+          'categoryScores',
+          'technicalIssues',
+          'criteriaScorecard',
+          'personaReviews',
+          'filesAuditedCount',
+          'filteredOutCount',
+          'auditedAt',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'projectName',
+          'sourceType',
+          'detectedDomain',
+          'summary',
+          'overallHealthScore',
+          'securityScore',
+          'userReadinessScore',
+          'categoryScores',
+          'technicalIssues',
+          'criteriaScorecard',
+          'personaReviews',
+          'liveDomTelemetry',
+          'filesAuditedCount',
+          'filteredOutCount',
+          'auditedAt',
+          'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.projectName is string && data.projectName.size() >= 1 && data.projectName.size() <= 160
+        && data.sourceType is string && data.sourceType in ['zip', 'url', 'paste']
+        && data.detectedDomain is string && data.detectedDomain.size() >= 1 && data.detectedDomain.size() <= 200
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 5000
+        && isValidScore(data.overallHealthScore)
+        && isValidScore(data.securityScore)
+        && isValidScore(data.userReadinessScore)
+        && isValidCategoryScores(data.categoryScores)
+        && data.technicalIssues is list && data.technicalIssues.size() <= 60
+        && (data.technicalIssues.size() == 0 || data.technicalIssues[0] is map)
+        && data.criteriaScorecard is list && data.criteriaScorecard.size() <= 60
+        && (data.criteriaScorecard.size() == 0 || data.criteriaScorecard[0] is map)
+        && data.personaReviews is list && data.personaReviews.size() <= 10
+        && (data.personaReviews.size() == 0 || data.personaReviews[0] is map)
+        && (!('liveDomTelemetry' in data) || data.liveDomTelemetry is map)
+        && data.filesAuditedCount is int && data.filesAuditedCount >= 0 && data.filesAuditedCount <= 500
+        && data.filteredOutCount is int && data.filteredOutCount >= 0 && data.filteredOutCount <= 500000
+        && data.auditedAt is string && data.auditedAt.size() >= 1 && data.auditedAt.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTeamRulebook(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'description',
+          'enabledPresetIds',
+          'customRules',
+          'personas',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'description',
+          'enabledPresetIds',
+          'customRules',
+          'personas',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.description is string && data.description.size() <= 500
+        && data.enabledPresetIds is list && data.enabledPresetIds.size() <= 20
+        && (data.enabledPresetIds.size() == 0 || data.enabledPresetIds[0] is string)
+        && data.customRules is list && data.customRules.size() <= 50
+        && (data.customRules.size() == 0 || data.customRules[0] is map)
+        && data.personas is list && data.personas.size() <= 10
+        && (data.personas.size() == 0 || data.personas[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /audits/{auditId} {
+      allow get: if isVerifiedUser()
+        && isValidId(auditId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(auditId)
+        && isValidAuditRecord(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(auditId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /rulebooks/{rulebookId} {
+      allow get: if isVerifiedUser()
+        && isValidId(rulebookId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(rulebookId)
+        && isValidTeamRulebook(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(rulebookId)
+        && existing().ownerId == request.auth.uid
+        && isValidTeamRulebook(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'description',
+          'enabledPresetIds',
+          'customRules',
+          'personas',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(rulebookId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

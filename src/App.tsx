@@ -38,6 +38,7 @@ import type {
   UserPersona,
 } from './types/audit';
 import { exportReportToMarkdown } from './utils/markdownExport';
+import { apiFetch, getVisitorLlmConfig, saveVisitorLlmConfig, withVisitorLlm } from './lib/apiClient';
 
 const INITIAL_PROGRESS_STEPS: AuditProgressStep[] = [
   {
@@ -103,6 +104,30 @@ export default function App() {
   // Personas State
   const [personas, setPersonas] = useState<UserPersona[]>([]);
   const [detectedDomain, setDetectedDomain] = useState<string | null>(null);
+
+  // Bring-your-own-key State (visitor LLM key, session storage only)
+  const [llmProvider, setLlmProvider] = useState(() => getVisitorLlmConfig()?.provider ?? 'groq');
+  const [llmApiKey, setLlmApiKey] = useState(() => getVisitorLlmConfig()?.apiKey ?? '');
+  const [llmModel, setLlmModel] = useState(() => getVisitorLlmConfig()?.model ?? '');
+
+  function handleSaveLlmKey() {
+    if (llmApiKey.trim().length < 8) {
+      setAuditError('Enter a full API key (at least 8 characters) to use the AI panel with your own key.');
+      return;
+    }
+    saveVisitorLlmConfig({
+      provider: llmProvider,
+      apiKey: llmApiKey.trim(),
+      model: llmModel.trim() || undefined,
+    });
+    setAuditError(null);
+  }
+
+  function handleClearLlmKey() {
+    saveVisitorLlmConfig(null);
+    setLlmApiKey('');
+    setLlmModel('');
+  }
 
   // Execution & Report State
   const [isAuditing, setIsAuditing] = useState(false);
@@ -310,19 +335,21 @@ export default function App() {
         .filter((p) => p.enabled)
         .map((p) => ({ id: p.id, label: p.label, description: p.description }));
 
-      const res = await fetch('/api/audit', {
+      const res = await apiFetch('/api/audit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectName: projectName.trim() || 'Submitted Application',
-          sourceType: inputMode,
-          files,
-          filteredOutCount,
-          presetCriteria: enabledPresets,
-          customRules: customRules.map((r) => ({ id: r.id, text: r.text })),
-          personas,
-          urlMetadata,
-        }),
+        body: JSON.stringify(
+          withVisitorLlm({
+            projectName: projectName.trim() || 'Submitted Application',
+            sourceType: inputMode,
+            files,
+            filteredOutCount,
+            presetCriteria: enabledPresets,
+            customRules: customRules.map((r) => ({ id: r.id, text: r.text })),
+            personas,
+            urlMetadata,
+          })
+        ),
       });
 
       if (!res.ok) {
@@ -535,6 +562,76 @@ export default function App() {
                 </button>
               </div>
             )}
+
+            {/* AI Panel Key — optional. Without a key (yours or the server's),
+                audits run with deterministic static rules and cost nothing. */}
+            <section className="rounded-xl border border-slate-800 bg-[#111827] p-5">
+              <h2 className="text-sm font-semibold text-slate-100">AI panel — use your own key (optional)</h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                The full AI audit panel needs a language-model key. Bring your own — Groq (free tier, no card),
+                OpenRouter free models (no card), or any OpenAI-compatible key. Your key is kept in this tab only,
+                sent with each audit request, and never stored on the server. Without a key, audits still run with
+                static rules and cost nothing. Details in PROVIDERS.md.
+              </p>
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+                <label className="flex flex-col gap-1 text-xs text-slate-300">
+                  Provider
+                  <select
+                    value={llmProvider}
+                    onChange={(e) => setLlmProvider(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-100"
+                  >
+                    <option value="groq">Groq (free tier)</option>
+                    <option value="openrouter">OpenRouter (free models)</option>
+                    <option value="openai-compatible">Other OpenAI-compatible</option>
+                    <option value="gemini">Google Gemini</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-slate-300 sm:flex-1">
+                  API key
+                  <input
+                    type="password"
+                    value={llmApiKey}
+                    onChange={(e) => setLlmApiKey(e.target.value)}
+                    placeholder="Paste your key here — kept in this tab only"
+                    autoComplete="off"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-slate-300">
+                  Model (optional)
+                  <input
+                    type="text"
+                    value={llmModel}
+                    onChange={(e) => setLlmModel(e.target.value)}
+                    placeholder="Default for provider"
+                    autoComplete="off"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSaveLlmKey}
+                    className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+                  >
+                    Save key for this tab
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearLlmKey}
+                    className="rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                  >
+                    Clear key
+                  </button>
+                </div>
+              </div>
+              {getVisitorLlmConfig() && (
+                <p className="mt-2 text-xs text-emerald-300">
+                  A key is saved for this tab (provider: {getVisitorLlmConfig()?.provider}). Audits will use it instead of the server key.
+                </p>
+              )}
+            </section>
 
             <CodeInputPanel
               inputMode={inputMode}

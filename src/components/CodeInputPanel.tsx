@@ -13,6 +13,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient';
 import type {
   AuditedFile,
   FileTreeNode,
@@ -175,7 +176,7 @@ export function CodeInputPanel({
 
     setIsFetchingUrl(true);
     try {
-      const res = await fetch('/api/fetch-url', {
+      const res = await apiFetch('/api/fetch-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: trimmed }),

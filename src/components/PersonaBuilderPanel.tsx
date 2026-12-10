@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Loader2, Plus, Sparkles, Trash2, UserCheck, Users } from 'lucide-react';
 import type { AuditedFile, PersonaType, UrlInspectionMetadata, UserPersona } from '../types/audit';
+import { apiFetch, withVisitorLlm } from '../lib/apiClient';
 
 interface PersonaBuilderPanelProps {
   projectName: string;
@@ -42,14 +43,16 @@ export function PersonaBuilderPanel({
 
     setIsDetecting(true);
     try {
-      const res = await fetch('/api/personas/detect', {
+      const res = await apiFetch('/api/personas/detect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectName: projectName || 'Submitted App',
-          files,
-          urlMetadata,
-        }),
+        body: JSON.stringify(
+          withVisitorLlm({
+            projectName: projectName || 'Submitted App',
+            files,
+            urlMetadata,
+          })
+        ),
       });
       const data = await res.json();
       if (!res.ok) {

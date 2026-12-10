@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Copy, Loader2, MessageSquare, Send, X } from 'lucide-react';
 import type { AuditedFile, FollowUpMessage } from '../types/audit';
+import { apiFetch, withVisitorLlm } from '../lib/apiClient';
 
 export interface FollowUpTarget {
   responderRole: string;
@@ -53,19 +54,21 @@ export function FollowUpDrawer({
     setIsSending(true);
 
     try {
-      const res = await fetch('/api/audit/followup', {
+      const res = await apiFetch('/api/audit/followup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          projectName,
-          detectedDomain,
-          reportSummary,
-          responderRole: target.responderRole,
-          responderContext: target.responderContext,
-          question: trimmed,
-          history: messages.map((m) => ({ sender: m.sender, text: m.text })),
-          files,
-        }),
+        body: JSON.stringify(
+          withVisitorLlm({
+            projectName,
+            detectedDomain,
+            reportSummary,
+            responderRole: target.responderRole,
+            responderContext: target.responderContext,
+            question: trimmed,
+            history: messages.map((m) => ({ sender: m.sender, text: m.text })),
+            files,
+          })
+        ),
       });
       const data = await res.json();
       if (!res.ok) {

@@ -21,6 +21,27 @@ test('excludes node_modules, .git, dist, lockfiles, and binary assets', () => {
   assert.equal(shouldExcludeFilePath('my-app/server.ts'), false);
 });
 
+test('excludes secret and credential files, but keeps the .env.example template', () => {
+  assert.equal(shouldExcludeFilePath('.env'), true);
+  assert.equal(shouldExcludeFilePath('my-app/.env.local'), true);
+  assert.equal(shouldExcludeFilePath('my-app/.env.production'), true);
+  assert.equal(shouldExcludeFilePath('my-app/config/.env'), true);
+  assert.equal(shouldExcludeFilePath('my-app/keys/server.pem'), true);
+  assert.equal(shouldExcludeFilePath('my-app/keys/private.key'), true);
+  assert.equal(shouldExcludeFilePath('my-app/keys/cert.p12'), true);
+  assert.equal(shouldExcludeFilePath('my-app/keys/cert.pfx'), true);
+  assert.equal(shouldExcludeFilePath('my-app/credentials.json'), true);
+  assert.equal(shouldExcludeFilePath('my-app/my-credentials.json'), true);
+  assert.equal(shouldExcludeFilePath('my-app/.ssh/id_rsa'), true);
+  assert.equal(shouldExcludeFilePath('my-app/.ssh/id_ed25519'), true);
+  assert.equal(shouldExcludeFilePath('my-app/id_rsa.pub'), true);
+  // The template has placeholder values, not secrets — it stays in.
+  assert.equal(shouldExcludeFilePath('my-app/.env.example'), false);
+  // Ordinary files are unaffected.
+  assert.equal(shouldExcludeFilePath('my-app/src/config.ts'), false);
+  assert.equal(shouldExcludeFilePath('my-app/.env.example.ts'), false);
+});
+
 test('detects binary content safely', () => {
   assert.equal(isLikelyBinaryContent('export const x = 1;\n'), false);
   assert.equal(isLikelyBinaryContent('hello\x00world'), true);

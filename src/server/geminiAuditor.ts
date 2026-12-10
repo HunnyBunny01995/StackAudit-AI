@@ -1,4 +1,5 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
+import type { LlmProvider } from './llmProvider';
 import type {
   AuditCategoryScores,
   AuditReport,
@@ -11,25 +12,6 @@ import type {
   UserPersona,
 } from '../types/audit';
 import { selectFilesForAuditBudget } from '../utils/fileFilter';
-
-const MODEL_NAME = 'gemini-4-hydrogen';
-
-function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error(
-      'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets to run live AI audits.'
-    );
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
 
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
   let lastError: unknown;
@@ -52,6 +34,47 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
     }
   }
   throw lastError;
+}
+
+/**
+ * Run one structured-JSON model call through whichever provider is active
+ * (Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint). The call
+ * sites below keep their original Google-style request literals; this
+ * adapter translates them into the provider interface.
+ */
+async function generateStructured(
+  provider: LlmProvider,
+  args: {
+    contents: string;
+    config: {
+      systemInstruction: string;
+      thinkingConfig: { thinkingLevel: ThinkingLevel };
+      responseMimeType: string;
+      responseSchema: Record<string, unknown>;
+    };
+  }
+): Promise<string> {
+  const level = args.config.thinkingConfig.thinkingLevel;
+  const thinking = level === ThinkingLevel.HIGH ? 'high' : level === ThinkingLevel.LOW ? 'low' : 'medium';
+  return provider.generateJson({
+    systemPrompt: args.config.systemInstruction,
+    userPrompt: args.contents,
+    schema: args.config.responseSchema,
+    thinking,
+  });
+}
+
+/** Parse model JSON, throwing a clear error (not a bare SyntaxError) on bad output. */
+function parseJsonOrThrow(text: string, label: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse((text ?? '{}').trim());
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('not an object');
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new Error(`The audit model returned invalid JSON for ${label}. The audit was not completed.`);
+  }
 }
 
 function buildCodebaseBundleText(
@@ -87,16 +110,15 @@ function buildCodebaseBundleText(
 }
 
 export async function detectDomainPersonas(
+  provider: LlmProvider,
   files: AuditedFile[],
   projectName: string,
   urlMetadata?: UrlInspectionMetadata
 ): Promise<{ detectedDomain: string; personas: UserPersona[] }> {
-  const ai = getAiClient();
   const { bundleText } = buildCodebaseBundleText(files.slice(0, 20), urlMetadata);
 
   const response = await withRetry(() =>
-    ai.models.generateContent({
-      model: MODEL_NAME,
+    generateStructured(provider, {
       contents: `Analyze this application ("${projectName}") and generate 3 distinct, hyper-relevant user and domain-expert personas to peer-review it.
 Always include at least 1 seasoned Domain Specialist/Practitioner (e.g., Certified Numismatic Specialist for a coin app, Certified Personal Trainer for a fitness app, HIPAA Compliance Officer for health, etc.) and 1–2 realistic End Users (e.g., skeptical first-time user, mobile power user).
 
@@ -141,7 +163,7 @@ ${bundleText.slice(0, 75_000)}`,
     })
   );
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+  const parsed = parseJsonOrThrow(response, 'persona detection') as {
     detectedDomain?: string;
     personas?: Array<{
       name: string;
@@ -180,10 +202,10 @@ export interface AuditInputPayload {
 }
 
 export async function runMultiPerspectiveAudit(
+  provider: LlmProvider,
   payload: AuditInputPayload,
   onProgress: (stepId: string, status: 'active' | 'done', detail?: string) => void
 ): Promise<AuditReport> {
-  const ai = getAiClient();
 
   onProgress('prepare', 'active', 'Prioritizing source files and building audit context...');
   const { bundleText, selectedCount, omittedCount } = buildCodebaseBundleText(
@@ -199,6 +221,7 @@ export async function runMultiPerspectiveAudit(
   if (activePersonas.length === 0) {
     onProgress('personas', 'active', 'Auto-detecting domain specialist and user personas...');
     const detected = await detectDomainPersonas(
+      provider,
       payload.files,
       payload.projectName,
       payload.urlMetadata
@@ -218,8 +241,7 @@ export async function runMultiPerspectiveAudit(
 
   // Phase A: Engineering Panel (Security + Principal Architect + DB/Performance)
   const engineeringPromise = withRetry(() =>
-    ai.models.generateContent({
-      model: MODEL_NAME,
+    generateStructured(provider, {
       contents: `Audit the following project "${payload.projectName}" from the perspectives of:
 1. Application Security Engineer (OWASP Top 10, secrets/API keys, auth/RBAC/IDOR, injection, XSS, insecure CORS/CSP headers, vulnerable dependencies)
 2. Principal Full-Stack Architect (folder structure, state management, API error handling, rate limiting, scalability)
@@ -291,9 +313,8 @@ ${bundleText}`,
   const criteriaPromise =
     criteriaLines.length > 0
       ? withRetry(() =>
-          ai.models.generateContent({
-            model: MODEL_NAME,
-            contents: `Grade EVERY single criterion listed below strictly as PASS, FAIL, or PARTIAL based on concrete evidence in "${payload.projectName}". Do not skip any criterion.
+          generateStructured(provider, {
+                  contents: `Grade EVERY single criterion listed below strictly as PASS, FAIL, or PARTIAL based on concrete evidence in "${payload.projectName}". Do not skip any criterion.
 
 CRITERIA TO GRADE:
 ${criteriaLines.map((line, i) => `${i + 1}. ${line}`).join('\n')}
@@ -348,8 +369,7 @@ ${bundleText}`,
 
   // Phase C: Dynamic Peer & Domain User Persona Walkthroughs
   const personaPromise = withRetry(() =>
-    ai.models.generateContent({
-      model: MODEL_NAME,
+    generateStructured(provider, {
       contents: `Simulate realistic, in-voice user & domain-specialist walkthrough reviews of "${payload.projectName}" for EACH of the following personas:
 
 PERSONAS:
@@ -436,7 +456,7 @@ ${bundleText}`,
 
   onProgress('synthesis', 'active', 'Synthesizing multi-disciplinary audit dashboard...');
 
-  const engData = JSON.parse((engRes.text ?? '{}').trim()) as {
+  const engData = parseJsonOrThrow(engRes, 'engineering panel') as {
     detectedDomain?: string;
     summary?: string;
     securityScore?: number;
@@ -447,12 +467,12 @@ ${bundleText}`,
   };
 
   const critData = critRes
-    ? (JSON.parse((critRes.text ?? '{}').trim()) as {
+    ? (parseJsonOrThrow(critRes, 'criteria grading') as {
         scorecard?: Array<Omit<CriteriaScorecardItem, 'id'>>;
       })
     : { scorecard: [] };
 
-  const perData = JSON.parse((perRes.text ?? '{}').trim()) as {
+  const perData = parseJsonOrThrow(perRes, 'persona reviews') as {
     domainUxScore?: number;
     reviews?: Array<Omit<PersonaReview, 'id'>>;
   };
@@ -574,9 +594,9 @@ export interface FollowUpInput {
 }
 
 export async function askAuditFollowup(
+  provider: LlmProvider,
   input: FollowUpInput
 ): Promise<{ answer: string; codeSnippet?: string }> {
-  const ai = getAiClient();
   const { bundleText } = buildCodebaseBundleText(input.files.slice(0, 12));
 
   const transcript = input.history
@@ -585,8 +605,7 @@ export async function askAuditFollowup(
     .join('\n');
 
   const response = await withRetry(() =>
-    ai.models.generateContent({
-      model: MODEL_NAME,
+    generateStructured(provider, {
       contents: `Project: ${input.projectName} (${input.detectedDomain})
 Audit Summary: ${input.reportSummary}
 
@@ -621,7 +640,7 @@ ${bundleText.slice(0, 50_000)}`,
     })
   );
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+  const parsed = parseJsonOrThrow(response, 'follow-up answer') as {
     answer?: string;
     codeSnippet?: string;
   };

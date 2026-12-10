@@ -36,6 +36,19 @@ const IGNORED_FILENAMES = new Set([
   'poetry.lock',
 ]);
 
+const SECRET_EXTENSIONS = new Set(['.pem', '.key', '.p12', '.pfx', '.kdbx']);
+
+const SECRET_FILENAMES = new Set([
+  'id_rsa',
+  'id_rsa.pub',
+  'id_ed25519',
+  'id_ed25519.pub',
+  'id_ecdsa',
+  'id_ecdsa.pub',
+  'id_dsa',
+  'id_dsa.pub',
+]);
+
 const BINARY_EXTENSIONS = new Set([
   '.png',
   '.jpg',
@@ -103,6 +116,20 @@ export function shouldExcludeFilePath(rawPath: string): boolean {
   }
 
   const fileName = segments[segments.length - 1].toLowerCase();
+
+  // Secret / credential files must never be sent to the auditor, shown in a
+  // report, saved to Firestore, or exported. `.env.example` is a template
+  // with placeholder values, so it is the one `.env*` file that stays in.
+  if (
+    fileName === '.env' ||
+    (/^\.env\.[^.]+$/.test(fileName) && fileName !== '.env.example') ||
+    fileName.includes('credentials') ||
+    SECRET_FILENAMES.has(fileName) ||
+    segments.some((seg) => seg.toLowerCase() === '.ssh')
+  ) {
+    return true;
+  }
+
   if (IGNORED_FILENAMES.has(fileName)) {
     return true;
   }
@@ -114,6 +141,9 @@ export function shouldExcludeFilePath(rawPath: string): boolean {
   const dotIdx = fileName.lastIndexOf('.');
   if (dotIdx !== -1) {
     const ext = fileName.slice(dotIdx);
+    if (SECRET_EXTENSIONS.has(ext)) {
+      return true;
+    }
     if (BINARY_EXTENSIONS.has(ext)) {
       return true;
     }

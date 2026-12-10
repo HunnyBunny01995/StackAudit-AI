@@ -9,6 +9,17 @@ import {
   detectDomainPersonas,
   runMultiPerspectiveAudit,
 } from './src/server/geminiAuditor';
+import { runRulesAudit } from './src/server/rulesAuditor';
+import { getAuthMode, initAuth, requireAuth, type AuthRequest } from './src/server/auth';
+import {
+  DailyQuota,
+  DEFAULT_QUOTA_LIMITS,
+  estimateAuditTokens,
+  estimateDetectTokens,
+  estimateFollowupTokens,
+} from './src/server/quota';
+import { getLlmStatus, resolveLlmProvider } from './src/server/auditEngine';
+import { shouldExcludeFilePath } from './src/utils/fileFilter';
 import type { AuditedFile, InputMode, UrlInspectionMetadata, UserPersona } from './src/types/audit';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -16,6 +27,22 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
+
+function envInt(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallback;
+}
+
+const quota = new DailyQuota({
+  tokensPerDay: envInt('QUOTA_TOKENS_PER_DAY', DEFAULT_QUOTA_LIMITS.tokensPerDay),
+  auditsPerDay: envInt('QUOTA_AUDITS_PER_DAY', DEFAULT_QUOTA_LIMITS.auditsPerDay),
+  fetchesPerDay: envInt('QUOTA_FETCHES_PER_DAY', DEFAULT_QUOTA_LIMITS.fetchesPerDay),
+  outputReservePerCall: envInt(
+    'QUOTA_OUTPUT_TOKENS_PER_CALL',
+    DEFAULT_QUOTA_LIMITS.outputReservePerCall
+  ),
+  promptOverheadPerCall: DEFAULT_QUOTA_LIMITS.promptOverheadPerCall,
+});
 
 function sanitizeFiles(raw: unknown): AuditedFile[] {
   if (!Array.isArray(raw)) return [];
@@ -27,6 +54,9 @@ function sanitizeFiles(raw: unknown): AuditedFile[] {
         typeof (item as Record<string, unknown>).path === 'string' &&
         typeof (item as Record<string, unknown>).content === 'string'
     )
+    // Defence in depth: never let secret/credential files reach the model,
+    // even if the browser-side filter missed them (see fileFilter.ts).
+    .filter((item) => !shouldExcludeFilePath(String(item.path)))
     .slice(0, 120)
     .map((item) => ({
       path: String(item.path).slice(0, 300),
@@ -37,19 +67,43 @@ function sanitizeFiles(raw: unknown): AuditedFile[] {
 }
 
 async function startServer() {
+  // Fail-closed: in production the server will not boot without Firebase
+  // Auth configured (see src/server/auth.ts). No open API, ever.
+  await initAuth();
+
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    next();
+  });
   app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req, res) => {
+    const llm = getLlmStatus();
     res.json({
       ok: true,
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      authMode: getAuthMode(),
+      llmMode: llm.mode,
+      llmProvider: llm.provider,
+      quota: {
+        tokensPerDay: quota.getLimits().tokensPerDay,
+        auditsPerDay: quota.getLimits().auditsPerDay,
+      },
     });
   });
 
-  app.post('/api/fetch-url', async (req, res) => {
+  app.post('/api/fetch-url', requireAuth, async (req: AuthRequest, res) => {
     try {
+      const uid = req.user?.uid ?? 'unknown';
+      const reserved = quota.tryReserveFetch(uid);
+      if (!reserved.allowed) {
+        return res.status(429).json({ error: reserved.reason });
+      }
       const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
       if (!rawUrl.trim()) {
         return res.status(400).json({ error: 'Please provide a URL or public GitHub repository link.' });
@@ -62,7 +116,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/personas/detect', async (req, res) => {
+  app.post('/api/personas/detect', requireAuth, async (req: AuthRequest, res) => {
     try {
       const projectName =
         typeof req.body?.projectName === 'string' && req.body.projectName.trim()
@@ -75,16 +129,30 @@ async function startServer() {
         return res.status(400).json({ error: 'Add or load codebase files before auto-detecting personas.' });
       }
 
-      const detected = await detectDomainPersonas(files, projectName, urlMetadata);
+      const resolved = resolveLlmProvider(req.body?.llm);
+      if (resolved.mode === 'rules' || !resolved.provider) {
+        return res.status(503).json({
+          error:
+            'Persona auto-detect needs an AI model. No LLM provider is configured and no key was supplied — run the rule-based audit instead, or add your own LLM key (see PROVIDERS.md).',
+        });
+      }
+      const uid = req.user?.uid ?? 'unknown';
+      const tokens = estimateDetectTokens(files);
+      const reserved = quota.tryReserveAudit(uid, tokens);
+      if (!reserved.allowed) {
+        return res.status(429).json({ error: reserved.reason });
+      }
+
+      const detected = await detectDomainPersonas(resolved.provider, files, projectName, urlMetadata);
       res.json(detected);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to auto-detect personas.';
-      const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
+      const status = message.includes('GEMINI_API_KEY') || message.includes('LLM provider') ? 503 : 500;
       res.status(status).json({ error: message });
     }
   });
 
-  app.post('/api/audit', async (req, res) => {
+  app.post('/api/audit', requireAuth, async (req: AuthRequest, res) => {
     const projectName =
       typeof req.body?.projectName === 'string' && req.body.projectName.trim()
         ? req.body.projectName.trim().slice(0, 120)
@@ -102,6 +170,32 @@ async function startServer() {
       return res.status(400).json({ error: 'Please upload a ZIP, inspect a URL, or paste code before running an audit.' });
     }
 
+    const uid = req.user?.uid ?? 'unknown';
+
+    // Resolve the LLM provider (visitor key > server key > rule-based).
+    // This happens BEFORE any SSE headers, so errors stay plain JSON.
+    let resolved;
+    try {
+      resolved = resolveLlmProvider(req.body?.llm);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'LLM provider is misconfigured.';
+      return res.status(503).json({ error: message });
+    }
+
+    // Quota: token-based for LLM audits, count-only for rule-based audits.
+    if (resolved.mode === 'rules' || !resolved.provider) {
+      const reserved = quota.tryReserveRequest(uid);
+      if (!reserved.allowed) {
+        return res.status(429).json({ error: reserved.reason });
+      }
+    } else {
+      const tokens = estimateAuditTokens(files, personas.length > 0);
+      const reserved = quota.tryReserveAudit(uid, tokens);
+      if (!reserved.allowed) {
+        return res.status(429).json({ error: reserved.reason });
+      }
+    }
+
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -112,7 +206,25 @@ async function startServer() {
     };
 
     try {
+      if (resolved.mode === 'rules' || !resolved.provider) {
+        sendEvent('progress', { stepId: 'prepare', status: 'active', detail: 'Running rule-based audit (no AI model)…' });
+        const report = runRulesAudit({
+          projectName,
+          sourceType,
+          files,
+          filteredOutCount,
+          presetCriteria,
+          customRules,
+          urlMetadata,
+        });
+        sendEvent('progress', { stepId: 'prepare', status: 'done', detail: 'Rule-based audit complete.' });
+        sendEvent('report', report);
+        res.end();
+        return;
+      }
+
       const report = await runMultiPerspectiveAudit(
+        resolved.provider,
         {
           projectName,
           sourceType,
@@ -137,7 +249,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/audit/followup', async (req, res) => {
+  app.post('/api/audit/followup', requireAuth, async (req: AuthRequest, res) => {
     try {
       const question =
         typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 2000) : '';
@@ -178,7 +290,22 @@ async function startServer() {
         return res.status(400).json({ error: 'Please enter a follow-up question.' });
       }
 
-      const result = await askAuditFollowup({
+      const resolved = resolveLlmProvider(req.body?.llm);
+      if (resolved.mode === 'rules' || !resolved.provider) {
+        return res.status(503).json({
+          error:
+            'Follow-up questions need an AI model. No LLM provider is configured and no key was supplied — add your own LLM key (see PROVIDERS.md).',
+        });
+      }
+      const uid = req.user?.uid ?? 'unknown';
+      const historyChars = history.reduce((n, m) => n + m.text.length, 0);
+      const tokens = estimateFollowupTokens(files, question.length, historyChars);
+      const reserved = quota.tryReserveAudit(uid, tokens);
+      if (!reserved.allowed) {
+        return res.status(429).json({ error: reserved.reason });
+      }
+
+      const result = await askAuditFollowup(resolved.provider, {
         projectName,
         detectedDomain,
         reportSummary,
@@ -192,7 +319,7 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to answer follow-up question.';
-      const status = message.includes('GEMINI_API_KEY') ? 503 : 500;
+      const status = message.includes('GEMINI_API_KEY') || message.includes('LLM provider') ? 503 : 500;
       res.status(status).json({ error: message });
     }
   });

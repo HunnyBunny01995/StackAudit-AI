@@ -15,6 +15,25 @@ import {
 const FETCH_TIMEOUT_MS = 12_000;
 const MAX_RESPONSE_BYTES = 1_500_000;
 
+/**
+ * Headers for api.github.com calls. When GITHUB_TOKEN is set, GitHub
+ * authenticates the request: 5,000 requests/hour instead of the
+ * unauthenticated 60/hour, which is shared across a hosting provider's
+ * egress IPs and is what made public-repo audits fail with
+ * "GitHub API returned 403 (Forbidden)". The token is sent ONLY to
+ * api.github.com — never to raw.githubusercontent.com (which needs no
+ * auth and has no API rate limit), never logged, and never put in an
+ * error message. With no token set, behaviour is unchanged.
+ */
+export function gitHubApiHeaders(): Record<string, string> {
+  const token = process.env.GITHUB_TOKEN?.trim();
+  const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 async function assertHostnameIsPublic(hostname: string): Promise<void> {
   const results = await dns.lookup(hostname, { all: true });
   if (!results || results.length === 0) {
@@ -109,7 +128,7 @@ async function fetchPublicGitHubRepo(
 }> {
   const repoApiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const { response: repoRes, elapsedMs } = await safeFetch(repoApiUrl, {
-    headers: { Accept: 'application/vnd.github+json' },
+    headers: gitHubApiHeaders(),
   });
 
   if (!repoRes.ok) {
@@ -132,7 +151,7 @@ async function fetchPublicGitHubRepo(
   )}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
 
   const { response: treeRes } = await safeFetch(treeUrl, {
-    headers: { Accept: 'application/vnd.github+json' },
+    headers: gitHubApiHeaders(),
   });
 
   if (!treeRes.ok) {

@@ -55,6 +55,13 @@ build, so redeploy after changing them), deploy the
 to Firebase Authentication → Settings → Authorized domains. No secrets
 are stored in this repo — keys live only in env vars.
 
+If GitHub-URL audits fail with `GitHub API returned 403 (Forbidden)`,
+that is GitHub's unauthenticated rate limit (60/hour on a shared IP).
+Set the optional server env var `GITHUB_TOKEN` to a fine-grained
+personal access token (read-only, public repositories) in Render —
+see [PROVIDERS.md](PROVIDERS.md) — or use the ZIP tab, which never
+touches the GitHub API.
+
 ## Self-audit
 
 The app can audit its own repo — see

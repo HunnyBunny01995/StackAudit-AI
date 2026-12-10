@@ -128,8 +128,30 @@ parallel calls. That rules out more than the headline "free" suggests.
    `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-4-hydrogen`). It is not the
    default and is never used silently.
 
+## GitHub token (optional, fixes the 403 rate limit)
+
+The GitHub-URL audit fetches a public repo through the GitHub API
+(`src/server/urlInspector.ts`). With no token, GitHub allows only
+**60 requests/hour per originating IP** — and the Render server shares
+its egress IP with many other apps, so the budget runs out and audits
+fail with `GitHub API returned 403 (Forbidden)`. The ZIP tab never
+touches the GitHub API, so it always works without a token.
+
+Set `GITHUB_TOKEN` as a server env var in Render (Environment, not a
+`VITE_*` var — it is server-only, so no rebuild is needed, just a
+redeploy/restart). Use a **fine-grained personal access token** with
+read-only access to public repositories only (no other permissions, no
+expiry needed but an expiry is fine). Authenticated, the limit is
+**5,000 requests/hour**. The token is sent only to `api.github.com`,
+never to `raw.githubusercontent.com`, and is never logged or put in an
+error message. With no token set, the app behaves exactly as before.
+
 ## Setup
 
+- **GitHub token (fixes the 403):** create a fine-grained personal
+  access token at github.com/settings/tokens (read-only, public
+  repositories only) and set `GITHUB_TOKEN=<token>` in Render env
+  vars, then redeploy. Optional — the ZIP tab works without it.
 - **OpenRouter (recommended first):** create an account at
   openrouter.ai (email or GitHub, no card), create a key at
   openrouter.ai/keys, set `LLM_PROVIDER=openrouter`,

@@ -1,0 +1,42 @@
+# StackAudit AI — Render Blueprint (free tier)
+# In Render: New > Blueprint, pick the HunnyBunny01995/StackAudit-AI repo.
+# Or: New > Web Service, pick the repo, and use these same settings by hand.
+# Env vars marked sync: false must be filled in by hand in Render > Environment
+# (they are secrets / your own Firebase config — never commit real values here).
+# VITE_* values are baked into the browser build, so redeploy after changing them.
+# The server only needs FIREBASE_PROJECT_ID to verify sign-in tokens.
+
+services:
+  - type: web
+    name: stackaudit-ai
+    env: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: NODE_ENV=production npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: FIREBASE_PROJECT_ID
+        value: stackaudit-ai-662a9
+      - key: LLM_PROVIDER
+        value: auto
+      - key: VITE_FIREBASE_API_KEY
+        sync: false
+      - key: VITE_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: VITE_FIREBASE_PROJECT_ID
+        sync: false
+      - key: VITE_FIREBASE_STORAGE_BUCKET
+        sync: false
+      - key: VITE_FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+      - key: VITE_FIREBASE_APP_ID
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

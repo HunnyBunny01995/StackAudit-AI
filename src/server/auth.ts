@@ -69,24 +69,32 @@ export async function initAuth(): Promise<{ mode: AuthMode; projectId?: string }
   projectId = process.env.FIREBASE_PROJECT_ID?.trim() || undefined;
 
   // Dynamic import: firebase-admin is a server-only dependency.
-  // (Typed loosely: the SDK's CJS export shape is awkward under
-  // dynamic import, and only three members are used here.)
-  const admin = (await import('firebase-admin')) as unknown as {
-    initializeApp: (options: Record<string, unknown>) => void;
-    credential: { cert: (serviceAccount: Record<string, unknown>) => unknown };
-    auth: () => { verifyIdToken: (token: string) => Promise<unknown> };
+  // firebase-admin v14 has NO `admin.auth()` / `admin.credential` on the
+  // root package — the root namespace only exposes initializeApp etc.,
+  // so calling admin.auth() throws "admin.auth is not a function"
+  // (the crash seen on Render). Use the modular subpath APIs instead:
+  // `firebase-admin/app` (initializeApp, cert, applicationDefault) and
+  // `firebase-admin/auth` (getAuth). Verified under both node and tsx.
+  const appMod = (await import('firebase-admin/app')) as unknown as {
+    initializeApp: (options: Record<string, unknown>) => unknown;
+    cert: (serviceAccount: Record<string, unknown>) => unknown;
+    applicationDefault: () => unknown;
+  };
+  const authMod = (await import('firebase-admin/auth')) as unknown as {
+    getAuth: (app: unknown) => { verifyIdToken: (token: string) => Promise<unknown> };
   };
 
+  let app: unknown;
   try {
     if (serviceAccountJson) {
       const serviceAccount = JSON.parse(serviceAccountJson) as Record<string, unknown>;
       projectId = (serviceAccount.project_id as string | undefined) ?? projectId;
-      admin.initializeApp({ credential: admin.credential.cert(serviceAccount), projectId });
+      app = appMod.initializeApp({ credential: appMod.cert(serviceAccount), projectId });
     } else if (credentialsPath) {
-      admin.initializeApp({ projectId });
+      app = appMod.initializeApp({ credential: appMod.applicationDefault(), projectId });
     } else if (projectId) {
       // Project ID alone is enough to verify ID tokens (public-key check).
-      admin.initializeApp({ projectId });
+      app = appMod.initializeApp({ projectId });
     } else if (authModeFlag === 'dev' && !isProduction()) {
       mode = 'dev';
       console.warn(
@@ -105,7 +113,7 @@ export async function initAuth(): Promise<{ mode: AuthMode; projectId?: string }
     );
   }
 
-  adminAuth = admin.auth();
+  adminAuth = authMod.getAuth(app);
   mode = 'firebase';
   console.log(`[auth] Firebase token verification ready (project: ${projectId ?? 'unknown'}).`);
   return { mode: 'firebase', projectId };

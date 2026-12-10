@@ -140,7 +140,8 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid;
 
       allow list: if isVerifiedUser()
-        && resource.data.ownerId == request.auth.uid;
+        && resource.data.ownerId == request.auth.uid
+        && request.query.limit <= 50;
 
       allow create: if isVerifiedUser()
         && isValidId(auditId)
@@ -160,7 +161,8 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid;
 
       allow list: if isVerifiedUser()
-        && resource.data.ownerId == request.auth.uid;
+        && resource.data.ownerId == request.auth.uid
+        && request.query.limit <= 50;
 
       allow create: if isVerifiedUser()
         && isValidId(rulebookId)

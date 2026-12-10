@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { CheckSquare, FileUp, Plus, Trash2 } from 'lucide-react';
+import { CheckSquare, FileUp, Loader2, Plus, Trash2, X } from 'lucide-react';
 import type { CustomRule, PresetCriterion } from '../types/audit';
 import { parseRulesFromText } from '../utils/reportFilters';
 
@@ -20,6 +20,7 @@ export function CriteriaConfigPanel({
 }: CriteriaConfigPanelProps) {
   const [ruleDraft, setRuleDraft] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
   const checklistRef = useRef<HTMLInputElement | null>(null);
 
   const enabledPresetCount = presets.filter((p) => p.enabled).length;
@@ -51,7 +52,12 @@ export function CriteriaConfigPanel({
       setUploadError('Please upload a .md or .txt checklist file.');
       return;
     }
+    if (file.size > 500_000) {
+      setUploadError('That file is too large (max 500KB). Try a smaller checklist.');
+      return;
+    }
 
+    setIsUploading(true);
     try {
       const text = await file.text();
       const parsed = parseRulesFromText(text);
@@ -62,6 +68,8 @@ export function CriteriaConfigPanel({
       onAddCustomRules(parsed, 'file');
     } catch {
       setUploadError('Unable to read the uploaded checklist file.');
+    } finally {
+      setIsUploading(false);
     }
   }
 
@@ -135,10 +143,20 @@ export function CriteriaConfigPanel({
             <button
               type="button"
               onClick={() => checklistRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors"
+              disabled={isUploading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors disabled:opacity-60"
             >
-              <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Import .md / .txt Checklist</span>
+              {isUploading ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>Importing…</span>
+                </>
+              ) : (
+                <>
+                  <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Import .md / .txt Checklist</span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -162,9 +180,17 @@ export function CriteriaConfigPanel({
         </form>
 
         {uploadError && (
-          <p role="alert" className="mt-2 text-xs text-red-400">
-            {uploadError}
-          </p>
+          <div role="alert" className="mt-2 flex items-start justify-between gap-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <span>{uploadError} Pick a different file to try again.</span>
+            <button
+              type="button"
+              onClick={() => setUploadError(null)}
+              aria-label="Dismiss upload error"
+              className="rounded p-0.5 text-red-300 hover:bg-red-500/20"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
         )}
 
         {customRules.length > 0 && (

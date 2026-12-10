@@ -17,7 +17,7 @@ test('rules audit reports a secret and a dangerous pattern, and is honest about 
     files: [
       {
         path: 'src/config.ts',
-        content: 'export const AWS_KEY = "AKIAIOSFODNN7EXAMPLE";\nconst password = "hunter2";\n',
+        content: 'export const AWS_KEY = "AKIA1234567890ABCDEF";\nconst password = "s3cretP@ssw0rd2026";\n',
         size: 80,
         language: 'ts',
       },
@@ -88,4 +88,121 @@ test('clean code still gets a rules audit with a high score', () => {
   // Weighted: 100*.28 + 100*.2 + 75*.18 + 100*.16 + 70*.18 = 90.1 -> 90.
   assert.equal(report.overallHealthScore, 90);
   assert.match(report.summary, /Rule-based audit/);
+});
+
+test('known fake/example values in a normal file are not flagged as secrets', () => {
+  const report = runRulesAudit({
+    ...BASE,
+    files: [
+      {
+        path: 'src/config.ts',
+        content:
+          'export const AWS_KEY = "AKIAIOSFODNN7EXAMPLE";\n' +
+          "const apiKey = 'fake-key-for-test-only';\n" +
+          'const password = "hunter2";\n' +
+          'const other = "YOUR_API_KEY";\n',
+        size: 160,
+        language: 'ts',
+      },
+    ],
+  });
+  assert.equal(report.technicalIssues.length, 0, 'fake/example values must not flag');
+  assert.equal(report.categoryScores.security, 100);
+});
+
+test('a fake value does not hide a real secret in the same file', () => {
+  const report = runRulesAudit({
+    ...BASE,
+    files: [
+      {
+        path: 'src/config.ts',
+        content:
+          'export const EXAMPLE_KEY = "AKIAIOSFODNN7EXAMPLE";\n' +
+          'export const REAL_KEY = "AKIA1234567890ABCDEF";\n',
+        size: 110,
+        language: 'ts',
+      },
+    ],
+  });
+  assert.ok(
+    report.technicalIssues.some((f) => f.title.includes('AWS access key')),
+    'the real key in the same file must still flag'
+  );
+});
+
+test('test files do not produce secret or unsafe-pattern findings', () => {
+  const report = runRulesAudit({
+    ...BASE,
+    files: [
+      {
+        path: 'src/utils/widget.test.ts',
+        content:
+          'export const AWS_KEY = "AKIA1234567890ABCDEF";\n' +
+          "const apiKey = 'real-looking-key-12345678';\n" +
+          'const fn = eval(userInput);\n' +
+          'el.innerHTML = userHtml;\n',
+        size: 180,
+        language: 'ts',
+      },
+      {
+        path: 'src/utils/other.spec.ts',
+        content: 'const password = "s3cretP@ssw0rd2026";\n',
+        size: 45,
+        language: 'ts',
+      },
+    ],
+  });
+  assert.equal(
+    report.technicalIssues.length,
+    0,
+    'fixtures in test files must not flag: ' + JSON.stringify(report.technicalIssues)
+  );
+});
+
+test('.env.example placeholders are not flagged as secrets', () => {
+  const report = runRulesAudit({
+    ...BASE,
+    files: [
+      {
+        path: '.env.example',
+        content:
+          'VITE_FIREBASE_API_KEY="YOUR_FIREBASE_WEB_API_KEY"\n' +
+          'VITE_FIREBASE_AUTH_DOMAIN="YOUR_PROJECT.firebaseapp.com"\n',
+        size: 100,
+        language: 'text',
+      },
+    ],
+  });
+  assert.equal(report.technicalIssues.length, 0, '.env.example placeholders must not flag');
+});
+
+test('the auditor does not flag its own pattern definitions, but still catches a real secret in them', () => {
+  const definitions =
+    "{\n    label: 'eval() / Function() constructor',\n    re: /\\beval\\s*\\(|new\\s+Function\\s*\\(/,\n  },\n" +
+    "{\n    label: 'dangerouslySetInnerHTML / innerHTML with untrusted content',\n    re: /dangerouslySetInnerHTML|\\.innerHTML\\s*=/,\n  },\n" +
+    "{\n    label: 'document.write()',\n    re: /document\\.write\\s*\\(/,\n  },\n";
+  const clean = runRulesAudit({
+    ...BASE,
+    files: [{ path: 'src/server/rulesAuditor.ts', content: definitions, size: definitions.length, language: 'ts' }],
+  });
+  const cleanSecretOrUnsafe = clean.technicalIssues.filter(
+    (f) => f.title.includes('secret') || f.title.includes('eval') || f.title.includes('innerHTML') || f.title.includes('document.write')
+  );
+  assert.equal(cleanSecretOrUnsafe.length, 0, 'own definitions must not flag: ' + JSON.stringify(cleanSecretOrUnsafe));
+
+  const withSecret = runRulesAudit({
+    ...BASE,
+    files: [
+      {
+        path: 'src/server/rulesAuditor.ts',
+        content: definitions + 'const KEY = "AKIA1234567890ABCDEF";\n',
+        size: definitions.length + 40,
+        language: 'ts',
+      },
+    ],
+  });
+  assert.ok(
+    withSecret.technicalIssues.some((f) => f.title.includes('AWS access key')),
+    'a real secret in rulesAuditor.ts must still flag'
+  );
 });

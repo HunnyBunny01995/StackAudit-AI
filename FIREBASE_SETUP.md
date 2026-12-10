@@ -14,8 +14,8 @@ and the app no longer reads it. Everything below is about your project.
 ## 2. Enable Google sign-in
 
 1. Console → **Build → Authentication → Get started**.
-2. **Sign-in method → Google → Enable** (pick a support email — your
-   Gmail is fine) → **Save**.
+2. **Sign-in method → Google → Enable** (pick a support email — any
+   Google account address is fine) → **Save**.
 3. **Authentication → Settings → Authorized domains** → add your live
    site's domain (e.g. `stackaudit-ai.onrender.com`). `localhost` is
    already allowed for local dev.

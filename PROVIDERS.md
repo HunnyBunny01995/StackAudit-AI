@@ -1,8 +1,8 @@
 # LLM providers for StackAudit AI — research, decision, setup
 
-**Decision (Emily, Dec 2026): the app must run OFF Google AI if possible.**
-A published copy must not spend HER limit, HER tokens, or HER daily cap.
-Hydrogen is free, but it is still her cap. Argon is paid — never use it.
+**Decision: the app must run OFF Google AI if possible.**
+A published copy must not spend the key owner's limit, tokens, or daily cap.
+Hydrogen is free, but it is still the key owner's cap. Argon is paid — never use it.
 
 **What this means in the code:** the audit engine talks to a small
 `LlmProvider` interface (`src/server/llmProvider.ts`). The provider is
@@ -33,12 +33,8 @@ parallel calls. That rules out more than the headline "free" suggests.
   bundle blows the per-minute cap and gets a 429. Groq free only fits
   SMALL audits (a few thousand tokens per call), unless the bundle is
   shrunk first. At 200k tokens/day it is also ~1 full-size audit a day.
-- **Problem 2 — Emily has no Groq key right now.** Her signup was blocked
-  on Dec 9, 2026 (ref `76cc4b0af41db3def3e5de71dfcf998f`); a support email
-  was sent and is awaiting a reply. Until Groq unblocks her, Groq cannot
-  be the server key — only a *visitor's* Groq key works.
 - **Use it as:** visitor bring-your-own-key for small/medium audits, or
-  server key if her account is unblocked. Set
+  server key. Set
   `QUOTA_TOKENS_PER_DAY=150000` (below Groq's 200k/day, leaving headroom).
 
 ### OpenRouter free models — best request economics, shaky roster
@@ -83,8 +79,7 @@ parallel calls. That rules out more than the headline "free" suggests.
   "Purchase pre-paid credits"). PRO ($9/month) includes $2 of credit.
   The old "~1,000 free requests a day" figure described the retired
   serverless Inference API. **Do not plan around Hugging Face as a free
-  provider.** (Emily already has an HF token for other projects — it does
-  not buy inference here.)
+  provider.**
 
 ### Google Gemini (Hydrogen) — verified, kept as opt-in only
 - **Verified Dec 10, 2026 from Google's own pricing page
@@ -100,7 +95,7 @@ parallel calls. That rules out more than the headline "free" suggests.
   on billing on the Google Cloud project behind it.
 - **Argon is paid and deprecated** (routes to Carbon from Dec 15, 2026).
   Never use it.
-- **Use it as:** Emily's own key for her own use (e.g. in AI Studio), or
+- **Use it as:** your own key for your own use (e.g. in AI Studio), or
   a visitor's key — never as the published default.
 
 ### Others, not verified for this app
@@ -118,12 +113,11 @@ parallel calls. That rules out more than the headline "free" suggests.
    OpenRouter / Gemini key in the workspace ("AI panel — use your own
    key"). It is kept in that browser tab only (session storage), sent
    with each audit request, and never stored or logged server-side.
-   Their key, their cap — never Emily's.
-3. **Server key (optional).** If Emily wants the AI panel on without
-   visitors bringing keys, she sets `LLM_PROVIDER` + the key in Render
+   Their key, their cap — never the owner's.
+3. **Server key (optional).** If you want the AI panel on without
+   visitors bringing keys, set `LLM_PROVIDER` + the key in Render
    env vars. Recommended first choice: OpenRouter free (`LLM_PROVIDER=
    openrouter`, `LLM_MODEL=openrouter/free`) — no card, 50 requests/day.
-   Groq works once her account is unblocked.
 4. **Quota guard (per signed-in user, fail-closed).** Token-based
    (`src/server/quota.ts`): every LLM audit is charged an estimate
    before it runs. Defaults: 500,000 tokens/day, 5 audits/day.
@@ -134,17 +128,16 @@ parallel calls. That rules out more than the headline "free" suggests.
    `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-4-hydrogen`). It is not the
    default and is never used silently.
 
-## Setup (Emily)
+## Setup
 
 - **OpenRouter (recommended first):** create an account at
   openrouter.ai (email or GitHub, no card), create a key at
   openrouter.ai/keys, set `LLM_PROVIDER=openrouter`,
   `LLM_API_KEY=<key>`, `LLM_MODEL=openrouter/free` in Render env vars.
-- **Groq (when unblocked):** wait for the support reply about the
-  blocked signup (ref `76cc4b0af41db3def3e5de71dfcf998f`). Then create a
-  key at console.groq.com/keys and set `LLM_PROVIDER=groq`,
+- **Groq:** create a key at console.groq.com/keys and set
+  `LLM_PROVIDER=groq`,
   `LLM_API_KEY=<key>`, `LLM_MODEL=openai/gpt-oss-120b`,
   `QUOTA_TOKENS_PER_DAY=150000`.
 - **No key at all:** nothing to do — the app runs rule-based audits.
 - **Visitors:** they paste their own key in the workspace; no account
-  setup needed on Emily's side.
+  setup needed on the owner's side.

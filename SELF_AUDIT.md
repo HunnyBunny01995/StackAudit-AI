@@ -1,6 +1,6 @@
 # Self-audit: StackAudit AI auditing itself
 
-Emily's plan: the auditor audits its own repo as its first test run.
+The auditor audits its own repo as its first test run.
 This is the instruction pack — **do not run it until the setup below is
 done.** No Gemini audit has been run yet.
 

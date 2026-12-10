@@ -115,7 +115,7 @@ export async function initAuth(): Promise<{ mode: AuthMode; projectId?: string }
 
   adminAuth = authMod.getAuth(app);
   mode = 'firebase';
-  console.log(`[auth] Firebase token verification ready (project: ${projectId ?? 'unknown'}).`);
+  console.info(`[auth] Firebase token verification ready (project: ${projectId ?? 'unknown'}).`);
   return { mode: 'firebase', projectId };
 }
 

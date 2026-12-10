@@ -2,7 +2,7 @@
  * Deterministic, rule-based audit — no LLM, no tokens, no key, no cost.
  *
  * This is the default audit mode for a published copy of StackAudit AI:
- * Emily asked for the app to run WITHOUT spending her Google limit, tokens,
+ * the app runs WITHOUT spending the key owner's Google limit, tokens,
  * or daily cap, and no free non-Google provider cleanly runs the full
  * 3-phase LLM panel at volume (see PROVIDERS.md). So when no LLM provider
  * is configured — and no visitor-supplied key is given — the audit still
@@ -100,6 +100,47 @@ function lineNumberOf(content: string, index: number): number {
   return content.slice(0, index).split('\n').length;
 }
 
+/**
+ * Files that must not produce secret / unsafe-pattern findings.
+ *
+ * - Test files (*.test.*, *.spec.*, __tests__/**) contain fixtures on
+ *   purpose: fake keys, fake passwords, and strings of deliberately
+ *   unsafe code. Flagging those as real leaks is a false positive — the
+ *   self-audit scored security 0/100 for exactly this reason.
+ * - `.env.example` is a template of YOUR_ placeholders, not real values.
+ */
+function isTestFile(filePath: string): boolean {
+  return /(?:\.test\.|\.spec\.|__tests__\/)/i.test(filePath);
+}
+
+function isExampleEnvFile(filePath: string): boolean {
+  return filePath.split('/').pop()?.toLowerCase() === '.env.example';
+}
+
+/**
+ * The auditor's own definition file. The unsafe patterns it looks for
+ * (eval, innerHTML, document.write) appear here as regex definitions
+ * and labels — not as code that runs. Scanning this file for those
+ * patterns flags the scanner itself. It is still checked for real
+ * secrets, and for the other checks.
+ */
+function isRulesAuditorFile(filePath: string): boolean {
+  return /(^|\/)rulesAuditor\.ts$/.test(filePath);
+}
+
+/**
+ * Well-known fake / example values that are not secrets, even though
+ * they match a secret pattern: documentation examples, test fixtures,
+ * and template placeholders. A value containing any of these is never
+ * flagged. Real keys do not contain words like "fake" or "example".
+ */
+const KNOWN_FAKE_VALUE_RE =
+  /AKIAIOSFODNN7EXAMPLE|fake[-_]?key|fake[-_]?token|test-only|your_|placeholder|example|dummy|changeme|hunter2/i;
+
+function isKnownFakeValue(matchedText: string): boolean {
+  return KNOWN_FAKE_VALUE_RE.test(matchedText);
+}
+
 function snippetAround(content: string, index: number): string {
   const lines = content.split('\n');
   const lineIdx = lineNumberOf(content, index) - 1;
@@ -137,11 +178,19 @@ export function runRulesAudit(input: RulesAuditInput): AuditReport {
   const findings: Finding[] = [];
   const allText = selected.map((f) => f.content).join('\n');
 
-  // 1. Secrets in submitted content.
+  // 1. Secrets in submitted content. Test files, .env.example, and
+  // known fake/example values are skipped (see the helpers above).
+  // Every match of a pattern is checked, not just the first — a
+  // fake-looking match must not hide a real secret later in the file.
   for (const file of selected) {
+    if (isTestFile(file.path) || isExampleEnvFile(file.path)) continue;
     for (const pattern of SECRET_PATTERNS) {
-      const match = pattern.re.exec(file.content);
-      if (match) {
+      const flags = pattern.re.flags.includes('g') ? pattern.re.flags : `${pattern.re.flags}g`;
+      const globalRe = new RegExp(pattern.re.source, flags);
+      let match: RegExpExecArray | null;
+      let flagged = false;
+      while ((match = globalRe.exec(file.content)) !== null) {
+        if (isKnownFakeValue(match[0])) continue;
         findings.push({
           title: `Possible secret in code: ${pattern.label}`,
           severity: 'Critical',
@@ -152,13 +201,18 @@ export function runRulesAudit(input: RulesAuditInput): AuditReport {
           recommendation: 'Remove the secret from the code immediately, revoke/rotate it, and move it to an environment variable or secret store. Never commit secrets.',
           currentCodeSnippet: snippetAround(file.content, match.index),
         });
+        flagged = true;
         break;
       }
+      if (flagged) break;
     }
   }
 
-  // 2. Unsafe code patterns.
+  // 2. Unsafe code patterns. Test files hold unsafe code as fixtures on
+  // purpose, and rulesAuditor.ts holds the patterns as definitions —
+  // neither is real usage, so both are skipped here.
   for (const file of selected) {
+    if (isTestFile(file.path) || isRulesAuditorFile(file.path)) continue;
     for (const pattern of UNSAFE_PATTERNS) {
       const match = pattern.re.exec(file.content);
       if (match) {
@@ -228,12 +282,17 @@ export function runRulesAudit(input: RulesAuditInput): AuditReport {
     }
   }
 
-  // 6. Hygiene: TODOs, console.log, huge files.
+  // 6. Hygiene: TODOs, console.log, huge files. rulesAuditor.ts is
+  // skipped for the marker counts: it contains the words TODO and
+  // console.log as check definitions, not as unfinished work or debug
+  // calls. The large-file check still applies to it.
   let todoCount = 0;
   let consoleCount = 0;
   for (const file of selected) {
-    todoCount += (file.content.match(/TODO|FIXME|HACK/g) ?? []).length;
-    consoleCount += (file.content.match(/console\.(log|debug)\s*\(/g) ?? []).length;
+    if (!isRulesAuditorFile(file.path)) {
+      todoCount += (file.content.match(/TODO|FIXME|HACK/g) ?? []).length;
+      consoleCount += (file.content.match(/console\.(log|debug)\s*\(/g) ?? []).length;
+    }
     if (file.content.length > 100_000) {
       findings.push({
         title: `Very large file: ${file.path} (${Math.round(file.content.length / 1024)} KB)`,

@@ -4,13 +4,13 @@
  * Resolution order for every audit request:
  * 1. A key the VISITOR supplied with the request (bring-your-own-key).
  *    Used for that request only, never stored or logged. This is how a
- *    published copy runs the AI panel without spending Emily's tokens.
+ *    published copy runs the AI panel without spending the owner's tokens.
  * 2. A provider configured on the server via env vars (LLM_PROVIDER etc.).
  * 3. Nothing configured → deterministic rule-based audit (rulesAuditor.ts).
  *    It costs zero tokens and always works.
  *
  * Gemini is still supported (LLM_PROVIDER=gemini, GEMINI_API_KEY) for
- * Emily's own use — Hydrogen is free-tier — but it is never the default
+ * the owner's own use — Hydrogen is free-tier — but it is never the default
  * for a published copy, because it would spend the key owner's Google cap.
  * See PROVIDERS.md for the per-provider research and limits.
  */

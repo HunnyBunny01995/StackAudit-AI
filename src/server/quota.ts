@@ -3,7 +3,7 @@
  *
  * Why tokens, not just requests: the Gemini model (gemini-4-hydrogen) is
  * FREE on the Gemini API free tier, but that free tier has a DAILY TOKEN
- * LIMIT (Emily's note, Dec 2026). Google does NOT publish a fixed daily
+ * LIMIT. Google does NOT publish a fixed daily
  * token number for Hydrogen — the official rate-limits page
  * (ai.google.dev/gemini-api/docs/rate-limits) says limits "can be viewed in
  * Google AI Studio" per project. The exact number is therefore UNVERIFIED.
@@ -27,8 +27,8 @@
  * 2 full-size audits a day, or more small ones (the 5-audit/day request cap
  * binds first for small audits).
  *
- * Limits are set by environment variables (see .env.example). If Emily
- * checks her real daily limit in AI Studio
+ * Limits are set by environment variables (see .env.example). If you
+ * check the real daily limit in AI Studio
  * (aistudio.google.com/rate-limit) and it is higher, raise
  * QUOTA_TOKENS_PER_DAY; if it is lower, drop it. The per-user budget here
  * is a share of the project's daily allowance, not the allowance itself —

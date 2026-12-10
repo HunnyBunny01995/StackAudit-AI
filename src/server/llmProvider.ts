@@ -2,8 +2,8 @@
  * LLM provider abstraction for StackAudit AI.
  *
  * The app used to be tied to Google's Gemini API only (gemini-4-hydrogen).
- * Emily asked for the app to live OFF Google AI if possible, so a published
- * copy never spends HER limit, HER tokens, or HER daily cap. This module is
+ * The app is designed to live OFF Google AI if possible, so a published
+ * copy never spends the key owner's limit, tokens, or daily cap. This module is
  * the answer: the audit engine talks to a small `LlmProvider` interface,
  * and the concrete provider is chosen at runtime — by server env vars, or
  * by a key the VISITOR supplies for that one request (bring-your-own-key).
@@ -15,8 +15,7 @@
  * - `groq` — OpenAI-compatible, gpt-oss-120b, free tier, no card. NOTE:
  *   Groq's free tier is 200K tokens/day AND 8K tokens/minute — a single
  *   large audit bundle blows the per-minute cap, so Groq only fits small
- *   audits unless the bundle is shrunk. Also, Emily's own Groq signup was
- *   blocked (Dec 9, 2026), so she has no Groq key right now.
+ *   audits unless the bundle is shrunk.
  * - `openrouter` — OpenAI-compatible `:free` models, 50 requests/day with
  *   no credits bought (1,000/day after a $10 purchase), no token cap, no
  *   card. The free roster rotates, so model quality varies week to week.
@@ -27,7 +26,7 @@
  *
  * A visitor-supplied key is used for that one request only. It is never
  * written to disk, never logged, and never stored server-side. It travels
- * through Emily's server in memory for the duration of the request — the
+ * through the server in memory for the duration of the request — the
  * same trade-off every bring-your-own-key app makes.
  *
  * No provider call is ever made without a key the caller supplied or the

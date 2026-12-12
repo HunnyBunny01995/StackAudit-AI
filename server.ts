@@ -87,20 +87,29 @@ async function startServer() {
     // HSTS: production is HTTPS-only on Render; browsers ignore this on
     // plain http (local dev), so setting it unconditionally is safe.
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()'
+    );
     // CSP: the app is same-origin React + Google Fonts + Firebase Auth.
     // No inline scripts exist in index.html, so script-src stays 'self'.
+    // style-src keeps 'unsafe-inline': React style props and the motion
+    // library set style attributes at runtime, which CSP would otherwise
+    // block and break animations/progress bars. Scripts stay locked down.
+    // connect-src names this app's own Firebase project host instead of
+    // wildcard firebaseapp/firebaseio (no Realtime Database is used).
     // Dev needs ws/wss for Vite HMR; production does not.
     const connectSrc = isProduction
-      ? "'self' https://*.googleapis.com https://accounts.google.com https://*.firebaseio.com https://*.firebaseapp.com"
-      : "'self' ws: wss: https://*.googleapis.com https://accounts.google.com https://*.firebaseio.com https://*.firebaseapp.com";
+      ? "'self' https://*.googleapis.com https://accounts.google.com https://stackaudit-ai-662a9.firebaseapp.com"
+      : "'self' ws: wss: https://*.googleapis.com https://accounts.google.com https://stackaudit-ai-662a9.firebaseapp.com";
     const csp = [
       "default-src 'self'",
       "script-src 'self'",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
-      "img-src 'self' data: https:",
+      "img-src 'self' data: blob:",
       `connect-src ${connectSrc}`,
+      "frame-src https://accounts.google.com https://stackaudit-ai-662a9.firebaseapp.com",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",
@@ -396,10 +405,26 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            // Vite content-hashes /assets filenames, so they can be
+            // cached forever; a new build gets new filenames.
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else {
+            // og.png, favicon.svg and other public files.
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build output not found. Run npm run build first.');

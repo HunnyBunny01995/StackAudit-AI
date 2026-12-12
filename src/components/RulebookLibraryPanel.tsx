@@ -10,7 +10,7 @@ interface RulebookLibraryPanelProps {
   savedRulebooks: TeamRulebook[];
   isLoading: boolean;
   onApplyRulebook: (rulebook: TeamRulebook) => void;
-  onSaveCurrentRulebook: (name: string, description: string) => Promise<void>;
+  onSaveCurrentRulebook: (name: string, description: string) => Promise<'created' | 'updated'>;
   onDeleteRulebook: (id: string) => Promise<void>;
 }
 
@@ -43,10 +43,14 @@ export function RulebookLibraryPanel({
 
     setIsSaving(true);
     try {
-      await onSaveCurrentRulebook(name.trim(), description.trim());
-      setName('');
-      setDescription('');
-      setStatusMessage('Rulebook saved to your cloud library.');
+      const outcome = await onSaveCurrentRulebook(name.trim(), description.trim());
+      // Keep the name filled in: saving again updates this same rulebook
+      // instead of creating a duplicate. Type a new name for a new one.
+      setStatusMessage(
+        outcome === 'updated'
+          ? `Rulebook "${name.trim()}" updated in your cloud library.`
+          : 'Rulebook saved to your cloud library.'
+      );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to save rulebook.');
     } finally {
@@ -167,7 +171,15 @@ export function RulebookLibraryPanel({
                   {!rb.isBuiltIn && (
                     <button
                       type="button"
-                      onClick={() => void onDeleteRulebook(rb.id)}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Delete the rulebook "${rb.name}"? This cannot be undone.`
+                          )
+                        ) {
+                          void onDeleteRulebook(rb.id);
+                        }
+                      }}
                       aria-label={`Delete rulebook ${rb.name}`}
                       className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-red-400 transition-colors shrink-0"
                     >
@@ -188,7 +200,17 @@ export function RulebookLibraryPanel({
                   type="button"
                   onClick={() => {
                     onApplyRulebook(rb);
-                    setStatusMessage(`Applied "${rb.name}" to Criteria & Personas.`);
+                    if (!rb.isBuiltIn) {
+                      // Prefill the save form so edits re-save into this
+                      // same rulebook instead of a duplicate.
+                      setName(rb.name);
+                      setDescription(rb.description);
+                      setStatusMessage(
+                        `Applied "${rb.name}" to Criteria & Personas. Edit and Save to update it.`
+                      );
+                    } else {
+                      setStatusMessage(`Applied "${rb.name}" to Criteria & Personas.`);
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-800 transition-colors"
                 >

@@ -16,6 +16,57 @@ const FETCH_TIMEOUT_MS = 12_000;
 const MAX_RESPONSE_BYTES = 1_500_000;
 
 /**
+ * Free-tier hosts (Render and friends) put idle services to sleep. The
+ * first request then gets a "waking up" shell — Render answers HTTP 503
+ * with an "Application loading" page — for up to ~50 seconds while the
+ * real app boots. Grading that shell produces a bogus score for an app
+ * that was never actually seen, so live-site audits detect the shell,
+ * wait, and retry until the real page answers (bounded, see below).
+ */
+const WAKE_SHELL_MARKERS = [
+  /application loading/i,
+  /service (is )?(waking|starting|spinning) up/i,
+  /waking up (your|the) (service|app|application)/i,
+  /please wait while .{0,40}(starts|wakes|loads)/i,
+  /this (service|app|application) is (asleep|sleeping|waking)/i,
+];
+
+export function isWakeUpShell(status: number, html: string): boolean {
+  // A gateway/asleep status is never the app itself — retry rather than
+  // grade an error page as if it were the site.
+  if (status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  // Some hosts serve the loading interstitial with a 200. Shell pages are
+  // tiny, so only trust markers near the top of a small page.
+  if (status === 200 && html.length < 60_000) {
+    const head = html.slice(0, 20_000);
+    return WAKE_SHELL_MARKERS.some((marker) => marker.test(head));
+  }
+  return false;
+}
+
+export interface WakeRetryOptions {
+  /** Total time budget for waiting out a sleeping site. Default 70s. */
+  maxWaitMs?: number;
+  /** Delay between wake-up checks. Default 5s. */
+  intervalMs?: number;
+  /** Injectable for tests so they never really wait. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const DEFAULT_WAKE_MAX_WAIT_MS = 70_000;
+const DEFAULT_WAKE_INTERVAL_MS = 5_000;
+
+function isRetryableWakeError(error: unknown): boolean {
+  // While a service wakes, the connection may hang (fetch timeout) or be
+  // reset. SSRF/validation errors must never be retried or masked, so only
+  // transport-level failures qualify.
+  if (!(error instanceof Error)) return false;
+  return error.name === 'TimeoutError' || error.name === 'AbortError' || error instanceof TypeError;
+}
+
+/**
  * Headers for api.github.com calls. When GITHUB_TOKEN is set, GitHub
  * authenticates the request: 5,000 requests/hour instead of the
  * unauthenticated 60/hour, which is shared across a hosting provider's
@@ -100,7 +151,10 @@ async function readTextWithLimit(response: Response, maxBytes = MAX_RESPONSE_BYT
   return new TextDecoder('utf-8', { fatal: false }).decode(buffer);
 }
 
-export async function inspectUrlOrRepo(rawUrl: string): Promise<{
+export async function inspectUrlOrRepo(
+  rawUrl: string,
+  options: { wakeRetry?: WakeRetryOptions } = {}
+): Promise<{
   projectName: string;
   files: AuditedFile[];
   filteredOutCount: number;
@@ -113,7 +167,7 @@ export async function inspectUrlOrRepo(rawUrl: string): Promise<{
     return fetchPublicGitHubRepo(gh.owner, gh.repo, gh.branch);
   }
 
-  return fetchLiveWebApp(validated.toString());
+  return fetchLiveWebApp(validated.toString(), options.wakeRetry);
 }
 
 async function fetchPublicGitHubRepo(
@@ -250,17 +304,70 @@ async function fetchPublicGitHubRepo(
 
 import { analyzeLiveHtmlAndHeaders } from './domAnalyzer';
 
-async function fetchLiveWebApp(targetUrl: string): Promise<{
+async function fetchLiveWebApp(
+  targetUrl: string,
+  wakeRetry: WakeRetryOptions = {}
+): Promise<{
   projectName: string;
   files: AuditedFile[];
   filteredOutCount: number;
   metadata: UrlInspectionMetadata;
 }> {
-  const { response, finalUrl, elapsedMs } = await safeFetch(targetUrl, {
-    headers: { Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8' },
-  });
+  const maxWaitMs = wakeRetry.maxWaitMs ?? DEFAULT_WAKE_MAX_WAIT_MS;
+  const intervalMs = wakeRetry.intervalMs ?? DEFAULT_WAKE_INTERVAL_MS;
+  const sleep =
+    wakeRetry.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
-  const html = await readTextWithLimit(response, 600_000);
+  // Every attempt goes through safeFetch, so the URL and its DNS answers
+  // are re-validated against the SSRF rules on each retry, not just once.
+  const startedAt = Date.now();
+  let waitedMs = 0;
+  let attempts = 0;
+  let response: Response | undefined;
+  let finalUrl: string;
+  let html: string;
+
+  for (;;) {
+    attempts += 1;
+    try {
+      const fetched = await safeFetch(targetUrl, {
+        headers: { Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8' },
+      });
+      response = fetched.response;
+      finalUrl = fetched.finalUrl;
+      html = await readTextWithLimit(response, 600_000);
+    } catch (error) {
+      if (!isRetryableWakeError(error)) {
+        throw error;
+      }
+      response = undefined;
+      finalUrl = targetUrl;
+      html = '';
+    }
+
+    if (response && !isWakeUpShell(response.status, html)) {
+      break;
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    if (waitedMs + intervalMs > maxWaitMs || elapsedMs >= maxWaitMs) {
+      const statusNote = response ? ` (HTTP ${response.status})` : '';
+      throw new Error(
+        `This site appears to be asleep or still waking up${statusNote} — ` +
+          `it did not serve its real page within ${Math.round(maxWaitMs / 1000)} seconds, ` +
+          `so the loading page was not graded. Wait a minute and run the audit again.`
+      );
+    }
+    await sleep(intervalMs);
+    waitedMs += intervalMs;
+  }
+
+  if (!response) {
+    // Unreachable: the loop only breaks with a real (non-shell) response.
+    throw new Error('This site appears to be asleep or still waking up. Wait a minute and run the audit again.');
+  }
+
+  const elapsedMs = Date.now() - startedAt;
   const parsedFinal = new URL(finalUrl);
 
   const interestingHeaderNames = [
@@ -379,6 +486,9 @@ async function fetchLiveWebApp(targetUrl: string): Promise<{
       fetchedAt: new Date().toISOString(),
       liveDomTelemetry,
       notes: [
+        ...(attempts > 1
+          ? [`Site was asleep; waited ${Math.round(waitedMs / 1000)}s for it to wake before auditing.`]
+          : []),
         `HTTP ${response.status} in ${elapsedMs}ms`,
         `DOM check: ${liveDomTelemetry.unlabeledInputCount} unlabeled inputs · ${liveDomTelemetry.missingAltCount} missing alt · ${liveDomTelemetry.headBlockingScriptsCount} blocking scripts`,
       ],

@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -194,18 +195,36 @@ export async function saveTeamRulebook(
   const safeId = sanitizeId(rulebook.id || `rulebook-${Date.now()}`);
   const path = `rulebooks/${safeId}`;
 
-  const payload = {
-    ownerId: uid,
-    name: rulebook.name.trim().slice(0, 120) || 'Team Rulebook',
-    description: rulebook.description.trim().slice(0, 500),
-    enabledPresetIds: rulebook.enabledPresetIds.slice(0, 20),
-    customRules: rulebook.customRules.slice(0, 50),
-    personas: rulebook.personas.slice(0, 10),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
   try {
+    // Updating an existing rulebook must keep its original createdAt:
+    // the Firestore rules only allow an update when createdAt is
+    // unchanged and updatedAt is the request time. A fresh createdAt
+    // would make every re-save fail (and minting a new id each time is
+    // what created duplicates).
+    let createdAt: unknown = serverTimestamp();
+    if (rulebook.id) {
+      try {
+        const existing = await getDoc(doc(db, 'rulebooks', safeId));
+        if (existing.exists()) {
+          createdAt = existing.data().createdAt ?? createdAt;
+        }
+      } catch {
+        // Not readable (e.g. deleted since it was loaded): fall through
+        // and create it fresh under the same id.
+      }
+    }
+
+    const payload = {
+      ownerId: uid,
+      name: rulebook.name.trim().slice(0, 120) || 'Team Rulebook',
+      description: rulebook.description.trim().slice(0, 500),
+      enabledPresetIds: rulebook.enabledPresetIds.slice(0, 20),
+      customRules: rulebook.customRules.slice(0, 50),
+      personas: rulebook.personas.slice(0, 10),
+      createdAt,
+      updatedAt: serverTimestamp(),
+    };
+
     await setDoc(doc(db, 'rulebooks', safeId), payload);
     return {
       ...rulebook,

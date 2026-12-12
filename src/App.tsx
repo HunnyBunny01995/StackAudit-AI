@@ -38,6 +38,7 @@ import type {
   UserPersona,
 } from './types/audit';
 import { exportReportToMarkdown } from './utils/markdownExport';
+import { resolveRulebookSaveTarget } from './utils/rulebookSave';
 import { apiFetch, getVisitorLlmConfig, saveVisitorLlmConfig, withVisitorLlm } from './lib/apiClient';
 
 const INITIAL_PROGRESS_STEPS: AuditProgressStep[] = [
@@ -82,6 +83,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [savedAudits, setSavedAudits] = useState<AuditReport[]>([]);
   const [savedRulebooks, setSavedRulebooks] = useState<TeamRulebook[]>([]);
+  const [activeRulebookId, setActiveRulebookId] = useState<string | null>(null);
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
 
   // Input & Source State
@@ -264,6 +266,7 @@ export default function App() {
   }
 
   function handleApplyRulebook(rulebook: TeamRulebook) {
+    setActiveRulebookId(rulebook.isBuiltIn ? null : rulebook.id);
     const enabledSet = new Set(rulebook.enabledPresetIds);
     setPresets((prev) =>
       prev.map((p) => ({
@@ -277,12 +280,19 @@ export default function App() {
     }
   }
 
-  async function handleSaveCurrentRulebook(name: string, description: string) {
+  async function handleSaveCurrentRulebook(
+    name: string,
+    description: string
+  ): Promise<'created' | 'updated'> {
     if (!currentUser) {
       throw new Error('Sign in with Google to save rulebooks.');
     }
     const enabledPresetIds = presets.filter((p) => p.enabled).map((p) => p.id);
+    // Saving under an existing rulebook's name updates that rulebook
+    // instead of minting a duplicate every time.
+    const target = resolveRulebookSaveTarget(savedRulebooks, name, activeRulebookId);
     const saved = await saveTeamRulebook(currentUser.uid, {
+      id: target.id,
       name,
       description,
       enabledPresetIds,
@@ -290,11 +300,14 @@ export default function App() {
       personas,
     });
     setSavedRulebooks((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+    setActiveRulebookId(saved.id);
+    return target.isUpdate ? 'updated' : 'created';
   }
 
   async function handleDeleteRulebook(id: string) {
     await deleteTeamRulebook(id);
     setSavedRulebooks((prev) => prev.filter((r) => r.id !== id));
+    setActiveRulebookId((prev) => (prev === id ? null : prev));
   }
 
   async function handleDeleteSavedAudit(id: string) {

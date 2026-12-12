@@ -177,7 +177,11 @@ export function PersonaBuilderPanel({
                     </div>
                     <button
                       type="button"
-                      onClick={() => onRemovePersona(persona.id)}
+                      onClick={() => {
+                        if (window.confirm(`Remove the persona "${persona.name}"?`)) {
+                          onRemovePersona(persona.id);
+                        }
+                      }}
                       aria-label={`Remove persona ${persona.name}`}
                       className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-red-400 transition-colors shrink-0"
                     >

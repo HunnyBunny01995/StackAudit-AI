@@ -186,7 +186,15 @@ export function HistoryDiffPanel({
                           {isSavedInDb && (
                             <button
                               type="button"
-                              onClick={() => void onDeleteAudit(item.id)}
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `Delete the saved audit for "${item.projectName}"? This cannot be undone.`
+                                  )
+                                ) {
+                                  void onDeleteAudit(item.id);
+                                }
+                              }}
                               aria-label={`Delete saved audit ${item.projectName}`}
                               className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-red-400"
                             >

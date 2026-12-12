@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gitHubApiHeaders, inspectUrlOrRepo } from './urlInspector';
+import { gitHubApiHeaders, inspectUrlOrRepo, isWakeUpShell } from './urlInspector';
 
 function withGitHubToken(token: string | undefined, fn: () => void | Promise<void>): Promise<void> {
   const previous = process.env.GITHUB_TOKEN;
@@ -127,6 +127,86 @@ test('GitHub repo fetch sends no Authorization header without a token', async ()
         undefined
       );
     }
+  } finally {
+    restoreFetch();
+  }
+});
+
+const RENDER_SHELL =
+  '<html><head><title>Application loading</title></head><body>Application loading...</body></html>';
+const REAL_PAGE =
+  '<html><head><title>Coin Quest</title></head><body><h1>Coin Quest</h1></body></html>';
+
+/** Mocked live site that answers with the given responses in order. */
+function mockLiveSiteFetch(responses: Array<() => Response>): { calls: string[] } {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+  let index = 0;
+  globalThis.fetch = (async (url: string) => {
+    calls.push(String(url));
+    const make = responses[Math.min(index, responses.length - 1)];
+    index += 1;
+    return make();
+  }) as typeof fetch;
+  (globalThis as unknown as { __restoreFetch: () => void }).__restoreFetch = () => {
+    globalThis.fetch = originalFetch;
+  };
+  return { calls };
+}
+
+test('isWakeUpShell detects asleep-host shells and leaves real pages alone', () => {
+  assert.equal(isWakeUpShell(503, RENDER_SHELL), true);
+  assert.equal(isWakeUpShell(502, '<html>Bad Gateway</html>'), true);
+  assert.equal(isWakeUpShell(200, RENDER_SHELL), true);
+  assert.equal(isWakeUpShell(200, REAL_PAGE), false);
+  assert.equal(isWakeUpShell(404, '<html><title>Not Found</title></html>'), false);
+  // A big real page that merely mentions waking up is not a shell.
+  assert.equal(isWakeUpShell(200, REAL_PAGE + 'x'.repeat(70_000) + 'waking up'), false);
+});
+
+test('live-site audit waits out a sleeping site and grades the real page', async () => {
+  const { calls } = mockLiveSiteFetch([
+    () => new Response(RENDER_SHELL, { status: 503, headers: { 'Content-Type': 'text/html' } }),
+    () => new Response(RENDER_SHELL, { status: 503, headers: { 'Content-Type': 'text/html' } }),
+    () => new Response(REAL_PAGE, { status: 200, headers: { 'Content-Type': 'text/html' } }),
+  ]);
+  const sleeps: number[] = [];
+  try {
+    const result = await inspectUrlOrRepo('https://example.com/', {
+      wakeRetry: {
+        maxWaitMs: 70_000,
+        intervalMs: 5_000,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    });
+    assert.equal(calls.length, 3);
+    assert.deepEqual(sleeps, [5_000, 5_000]);
+    assert.equal(result.metadata.statusCode, 200);
+    assert.equal(result.metadata.title, 'Coin Quest');
+    const htmlFile = result.files.find((f) => f.path.endsWith('index.html'));
+    assert.match(htmlFile?.content ?? '', /Coin Quest/);
+    assert.doesNotMatch(htmlFile?.content ?? '', /Application loading/);
+    assert.match((result.metadata.notes ?? []).join(' '), /Site was asleep; waited 10s/);
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('live-site audit gives up with a clear error instead of grading the shell', async () => {
+  const { calls } = mockLiveSiteFetch([
+    () => new Response(RENDER_SHELL, { status: 503, headers: { 'Content-Type': 'text/html' } }),
+  ]);
+  try {
+    await assert.rejects(
+      inspectUrlOrRepo('https://example.com/', {
+        wakeRetry: { maxWaitMs: 10_000, intervalMs: 5_000, sleep: async () => {} },
+      }),
+      /appears to be asleep or still waking up.*not graded/
+    );
+    // Initial try plus retries inside the wait budget, then it stops.
+    assert.equal(calls.length, 3);
   } finally {
     restoreFetch();
   }

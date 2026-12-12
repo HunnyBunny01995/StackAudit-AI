@@ -210,7 +210,11 @@ export function CriteriaConfigPanel({
                   </span>
                   <button
                     type="button"
-                    onClick={() => onRemoveCustomRule(rule.id)}
+                    onClick={() => {
+                      if (window.confirm(`Remove this rule?\n\n"${rule.text}"`)) {
+                        onRemoveCustomRule(rule.id);
+                      }
+                    }}
                     aria-label={`Remove rule: ${rule.text}`}
                     className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-red-400 transition-colors"
                   >

@@ -92,7 +92,10 @@ async function startServer() {
       'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()'
     );
     // CSP: the app is same-origin React + Google Fonts + Firebase Auth.
-    // No inline scripts exist in index.html, so script-src stays 'self'.
+    // No inline scripts exist in index.html. script-src must still allow
+    // https://apis.google.com: Firebase Auth loads its popup machinery
+    // (apis.google.com/js/api.js) from there, and without it every
+    // sign-in tap dies with auth/internal-error. Do not remove it.
     // style-src keeps 'unsafe-inline': React style props and the motion
     // library set style attributes at runtime, which CSP would otherwise
     // block and break animations/progress bars. Scripts stay locked down.
@@ -104,7 +107,7 @@ async function startServer() {
       : "'self' ws: wss: https://*.googleapis.com https://accounts.google.com https://stackaudit-ai-662a9.firebaseapp.com";
     const csp = [
       "default-src 'self'",
-      "script-src 'self'",
+      "script-src 'self' https://apis.google.com",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
       "img-src 'self' data: blob:",

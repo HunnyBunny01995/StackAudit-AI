@@ -178,7 +178,18 @@ export default function App() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.');
+      const code = (err as { code?: string })?.code ?? '';
+      if (code.includes('popup-closed') || code.includes('cancelled')) {
+        setAuthError('Sign-in was cancelled before it finished. Tap Sign In to try again.');
+      } else if (code.includes('unauthorized-domain')) {
+        setAuthError(
+          'Sign-in is blocked because this site address is not on the Firebase authorized-domains list yet. The app needs a settings fix, not you.'
+        );
+      } else {
+        setAuthError(
+          'Sign-in hit a snag and did not finish. Wait a few seconds and tap Sign In again. If it keeps happening, the app needs a fix, not you.'
+        );
+      }
     }
   }
 

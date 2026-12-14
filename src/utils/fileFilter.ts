@@ -256,6 +256,16 @@ export function buildFileTree(files: AuditedFile[]): FileTreeNode[] {
 
 function filePriorityScore(filePath: string): number {
   const lower = filePath.toLowerCase();
+  // App-package evidence (APK/IPA import) is the heart of that audit.
+  if (
+    lower.endsWith('app-summary.md') ||
+    lower.endsWith('androidmanifest.xml') ||
+    lower.endsWith('info.plist.txt') ||
+    lower.endsWith('dex-strings.txt') ||
+    lower.endsWith('binary-strings.txt')
+  ) {
+    return 98;
+  }
   if (lower === 'package.json' || lower.endsWith('/package.json')) return 100;
   if (lower.includes('schema') || lower.endsWith('.sql') || lower.endsWith('.prisma') || lower.endsWith('.rules')) return 95;
   if (lower.includes('auth') || lower.includes('security') || lower.includes('middleware')) return 90;

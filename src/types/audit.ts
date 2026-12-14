@@ -1,4 +1,4 @@
-export type InputMode = 'zip' | 'url' | 'paste';
+export type InputMode = 'zip' | 'url' | 'paste' | 'app';
 
 export interface AuditedFile {
   path: string;

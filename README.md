@@ -1,6 +1,7 @@
 # StackAudit AI
 
-Give it code — a ZIP upload, a public GitHub URL, or pasted files — and
+Give it code — a ZIP upload, a public GitHub URL, pasted files, or an
+Android APK / iPhone IPA app package — and
 it audits the code like a small panel of engineers: security,
 architecture, database, QA, plus domain personas you pick. It scores the
 code, lists concrete fixes, and saves reports and reusable rulebooks.

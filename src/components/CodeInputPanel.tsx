@@ -10,9 +10,11 @@ import {
   Globe,
   Loader2,
   Plus,
+  Smartphone,
   Trash2,
   Upload,
 } from 'lucide-react';
+import { extractAppPackage } from '../utils/appPackage';
 import { apiFetch } from '../lib/apiClient';
 import type {
   AuditedFile,
@@ -82,6 +84,8 @@ export function CodeInputPanel({
   const [pasteContent, setPasteContent] = useState('');
 
   const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const appInputRef = useRef<HTMLInputElement | null>(null);
+  const [appNote, setAppNote] = useState<string | null>(null);
 
   const fileTree = useMemo(() => buildFileTree(files), [files]);
 
@@ -158,6 +162,40 @@ export function CodeInputPanel({
     } catch (err) {
       setInputError(
         err instanceof Error ? `Failed to unpack ZIP: ${err.message}` : 'Failed to unpack ZIP archive.'
+      );
+    } finally {
+      setIsUnpacking(false);
+    }
+  }
+
+  async function processAppFile(file: File) {
+    setInputError(null);
+    setAppNote(null);
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith('.apk') && !lower.endsWith('.ipa')) {
+      setInputError('Pick an Android .apk file or an iPhone .ipa file.');
+      return;
+    }
+
+    setIsUnpacking(true);
+    try {
+      // The app package is opened right here in the browser tab. Only the
+      // extracted text (permissions, settings, embedded web code) becomes
+      // audit input — the .apk/.ipa itself is never uploaded.
+      const result = await extractAppPackage(file.name, await file.arrayBuffer());
+      onFilesLoaded({
+        projectName: result.projectName,
+        sourceType: 'app',
+        files: result.files,
+        filteredOutCount: result.filteredOutCount,
+      });
+      setSelectedFilePath(result.files[0]?.path ?? null);
+      setAppNote(result.note);
+    } catch (err) {
+      setInputError(
+        err instanceof Error
+          ? err.message
+          : 'This app package could not be opened. It may be damaged.'
       );
     } finally {
       setIsUnpacking(false);
@@ -333,7 +371,7 @@ export function CodeInputPanel({
             01. Target Application & Source Scope
           </h2>
           <p className="mt-1 text-sm text-slate-400">
-            Submit a codebase archive, inspect a live URL or public GitHub repository, or paste key files.
+            Submit a codebase archive, inspect a live URL or public GitHub repository, paste key files, or import an Android (.apk) or iPhone (.ipa) app.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -399,6 +437,20 @@ export function CodeInputPanel({
           >
             <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Multi-File Paste</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inputMode === 'app'}
+            onClick={() => onInputModeChange('app')}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 rounded-md px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              inputMode === 'app'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>APK / IPA App</span>
           </button>
         </div>
 
@@ -561,6 +613,72 @@ export function CodeInputPanel({
             </div>
           </form>
         )}
+
+        {inputMode === 'app' && (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const dropped = e.dataTransfer.files?.[0];
+              if (dropped) void processAppFile(dropped);
+            }}
+            className={`flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-8 text-center transition-colors ${
+              isDragging
+                ? 'border-blue-500 bg-blue-500/10'
+                : 'border-slate-700 bg-[#0B0F17]/70 hover:border-slate-600'
+            }`}
+          >
+            <input
+              ref={appInputRef}
+              id="app-file-upload"
+              type="file"
+              accept=".apk,.ipa"
+              className="sr-only"
+              onChange={(e) => {
+                const chosen = e.target.files?.[0];
+                if (chosen) void processAppFile(chosen);
+                e.target.value = '';
+              }}
+            />
+            {isUnpacking ? (
+              <div className="flex items-center gap-2.5 text-sm text-blue-300">
+                <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                <span>Opening the app package and pulling out what can be audited...</span>
+              </div>
+            ) : (
+              <>
+                <Smartphone className="h-7 w-7 text-slate-400" aria-hidden="true" />
+                <p className="mt-3 text-sm font-medium text-slate-200">
+                  Drag and drop an Android <code className="text-blue-400">.apk</code> or iPhone{' '}
+                  <code className="text-blue-400">.ipa</code> app here
+                </p>
+                <p className="mt-1 max-w-xl text-xs text-slate-400">
+                  Checks what the app asks your phone for, how it is set up, what web
+                  addresses and possible hardcoded keys are inside it, and any web code
+                  it carries. The app file itself stays on your device — only the
+                  pulled-out text is audited.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => appInputRef.current?.click()}
+                  className="mt-4 rounded-lg bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700 transition-colors focus-visible:outline-2 focus-visible:outline-blue-500"
+                >
+                  Choose APK / IPA File
+                </button>
+              </>
+            )}
+            {appNote && (
+              <p role="status" className="mt-4 max-w-xl text-xs text-emerald-300">
+                {appNote}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       {inputError && (
@@ -610,7 +728,7 @@ export function CodeInputPanel({
         {files.length === 0 ? (
           <div className="px-6 py-10 text-center">
             <p className="text-sm text-slate-400">
-              No files loaded yet. Drop a ZIP archive, inspect a URL/repo, paste files, or load the sample CoinVault app.
+              No files loaded yet. Drop a ZIP archive, inspect a URL/repo, paste files, import an APK/IPA app, or load the sample CoinVault app.
             </p>
           </div>
         ) : (

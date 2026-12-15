@@ -55,7 +55,11 @@ export interface QuotaLimits {
 }
 
 export const DEFAULT_QUOTA_LIMITS: QuotaLimits = {
-  tokensPerDay: 500_000,
+  // 2M estimated tokens/day: a full-size audit estimates ~175-240k, so
+  // the 5-audits/day cap binds first. The old 500k default blocked the
+  // owner mid-day after ~2 audits (2026-12-15) even though the server
+  // key is a free OpenRouter model whose real cap is requests/day.
+  tokensPerDay: 2_000_000,
   auditsPerDay: 5,
   fetchesPerDay: 50,
   outputReservePerCall: 16_000,

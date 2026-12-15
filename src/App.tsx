@@ -17,7 +17,13 @@ import {
   SAMPLE_COIN_VAULT_FILES,
   SAMPLE_PERSONAS,
 } from './data/sampleProjects';
-import { auth, signInWithGoogle, signOutAccount } from './lib/firebase';
+import {
+  auth,
+  getGoogleRedirectResult,
+  signInWithGoogle,
+  signInWithGoogleRedirect,
+  signOutAccount,
+} from './lib/firebase';
 import {
   deleteSavedAudit,
   deleteTeamRulebook,
@@ -173,14 +179,78 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  // The redirect sign-in reloads the page, so stash the workspace
+  // (imported files, criteria, personas) and restore it on return —
+  // otherwise an imported APK/ZIP would vanish mid-sign-in.
+  const WORKSPACE_STASH_KEY = 'stackaudit-workspace-before-signin';
+
+  function stashWorkspace() {
+    try {
+      sessionStorage.setItem(
+        WORKSPACE_STASH_KEY,
+        JSON.stringify({
+          inputMode,
+          projectName,
+          files,
+          filteredOutCount,
+          presets,
+          customRules,
+          personas,
+          detectedDomain,
+        })
+      );
+    } catch {
+      // Too large to stash — sign-in still proceeds; files can be re-imported.
+    }
+  }
+
+  useEffect(() => {
+    // Restore workspace after a redirect sign-in, and surface any
+    // redirect error in plain words.
+    try {
+      const raw = sessionStorage.getItem(WORKSPACE_STASH_KEY);
+      if (raw) {
+        sessionStorage.removeItem(WORKSPACE_STASH_KEY);
+        const saved = JSON.parse(raw);
+        if (Array.isArray(saved.files) && saved.files.length > 0) {
+          setInputMode(saved.inputMode ?? 'zip');
+          setProjectName(saved.projectName ?? '');
+          setFiles(saved.files);
+          setFilteredOutCount(saved.filteredOutCount ?? 0);
+          if (Array.isArray(saved.presets)) setPresets(saved.presets);
+          if (Array.isArray(saved.customRules)) setCustomRules(saved.customRules);
+          if (Array.isArray(saved.personas)) setPersonas(saved.personas);
+          setDetectedDomain(saved.detectedDomain ?? null);
+        }
+      }
+    } catch {
+      // Corrupt stash — ignore and start clean.
+    }
+    getGoogleRedirectResult().catch(() => {
+      setAuthError(
+        'Sign-in hit a snag and did not finish. Tap Sign In to try again. If it keeps happening, the app needs a fix, not you.'
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function handleSignIn() {
     setAuthError(null);
     try {
       await signInWithGoogle();
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
-      if (code.includes('popup-closed') || code.includes('cancelled')) {
-        setAuthError('Sign-in was cancelled before it finished. Tap Sign In to try again.');
+      if (
+        code.includes('popup-closed') ||
+        code.includes('popup-blocked') ||
+        code.includes('cancelled') ||
+        code.includes('internal-error')
+      ) {
+        // Popup opened and closed itself (mobile browsers do this).
+        // Fall back to full-page redirect sign-in, keeping the workspace.
+        stashWorkspace();
+        setAuthError('The sign-in window did not stick — switching to full-page sign-in…');
+        await signInWithGoogleRedirect();
       } else if (code.includes('unauthorized-domain')) {
         setAuthError(
           'Sign-in is blocked because this site address is not on the Firebase authorized-domains list yet. The app needs a settings fix, not you.'

@@ -26,7 +26,10 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
         msg.includes('429') ||
         msg.includes('503') ||
         msg.includes('UNAVAILABLE') ||
-        msg.includes('RESOURCE_EXHAUSTED');
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        // Free models sometimes return nothing at all; a retry usually
+        // lands on a different model in the rotating roster.
+        msg.includes('empty response');
       if (!isTransient || attempt === maxRetries) {
         throw err;
       }

@@ -229,10 +229,31 @@ export class OpenAiCompatibleProvider implements LlmProvider {
       );
     }
     const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string | null } }>;
+      choices?: Array<{
+        message?: {
+          content?: string | Array<{ type?: string; text?: string }> | null;
+          reasoning?: string | null;
+        };
+      }>;
     };
-    const text = (data.choices?.[0]?.message?.content ?? '').trim();
-    if (!text) throw new Error('The LLM provider returned an empty response.');
+    // Free models vary: content may be a string, an array of parts, or
+    // empty with the answer sitting in a reasoning field.
+    const message = data.choices?.[0]?.message;
+    let text = '';
+    if (typeof message?.content === 'string') {
+      text = message.content;
+    } else if (Array.isArray(message?.content)) {
+      text = message.content.map((part) => part?.text ?? '').join('');
+    }
+    if (!text.trim() && typeof message?.reasoning === 'string') {
+      text = message.reasoning;
+    }
+    text = text.trim();
+    if (!text) {
+      throw new Error(
+        'The LLM provider returned an empty response. Free models do this sometimes — run it again.'
+      );
+    }
     return text;
   }
 }

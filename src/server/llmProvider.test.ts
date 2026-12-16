@@ -97,3 +97,32 @@ test('OpenAiCompatibleProvider surfaces a 429 as a rate-limit error', async () =
     globalThis.fetch = originalFetch;
   }
 });
+
+test('OpenAiCompatibleProvider reads array-part content', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [
+          { message: { content: [{ type: 'text', text: '{"title":' }, { type: 'text', text: '"ok"}' }] } },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
+  try {
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://example.invalid/v1',
+      apiKey: 'test' + '-key',
+      model: 'test-model',
+      displayName: 'test',
+    });
+    const result = await provider.generateJson({
+      systemPrompt: 's',
+      userPrompt: 'u',
+      schema: SCHEMA as never,
+    });
+    assert.equal(result, '{"title":"ok"}');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

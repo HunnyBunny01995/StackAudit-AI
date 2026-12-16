@@ -77,3 +77,29 @@ test('rule-based audits are count-only and do not spend tokens', () => {
   // And an LLM audit of real tokens is still blocked by the tiny budget.
   assert.equal(quota.tryReserveAudit('user-1', 1_000).allowed, false);
 });
+
+test('estimate caps at the clipped audit bundle, not the raw upload', () => {
+  // 99-file package, ~2M chars raw: auditor clips to 160k chars before
+  // any model call, so estimate = 3 x (40k + 2k + 16k) = 174k, not ~1.57M.
+  const files = Array.from({ length: 99 }, (_, i) => ({
+    path: `f${i}.ts`,
+    content: 'x'.repeat(20_000),
+    size: 20_000,
+    language: 'ts',
+  }));
+  assert.equal(estimateAuditTokens(files, true), 174_000);
+});
+
+test('refundAudit gives back tokens and the audit slot', () => {
+  const quota = new DailyQuota({
+    tokensPerDay: 100_000,
+    auditsPerDay: 1,
+    fetchesPerDay: 10,
+    outputReservePerCall: 16_000,
+    promptOverheadPerCall: 2_000,
+  });
+  assert.equal(quota.tryReserveAudit('user-1', 90_000).allowed, true);
+  assert.equal(quota.tryReserveAudit('user-1', 1_000).allowed, false);
+  quota.refundAudit('user-1', 90_000);
+  assert.equal(quota.tryReserveAudit('user-1', 90_000).allowed, true);
+});

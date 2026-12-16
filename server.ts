@@ -183,6 +183,8 @@ async function startServer() {
   });
 
   app.post('/api/personas/detect', requireAuth, async (req: AuthRequest, res) => {
+    let refundTokens = 0;
+    let refundUid = 'unknown';
     try {
       const projectName =
         typeof req.body?.projectName === 'string' && req.body.projectName.trim()
@@ -211,10 +213,13 @@ async function startServer() {
       if (!reserved.allowed) {
         return res.status(429).json({ error: reserved.reason });
       }
+      refundTokens = tokens;
+      refundUid = uid;
 
       const detected = await detectDomainPersonas(resolved.provider, files, projectName, urlMetadata);
       res.json(detected);
     } catch (err) {
+      if (refundTokens > 0) quota.refundAudit(refundUid, refundTokens);
       const message = err instanceof Error ? err.message : 'Failed to auto-detect personas.';
       const status = message.includes('GEMINI_API_KEY') || message.includes('LLM provider') ? 503 : 500;
       res.status(status).json({ error: message });
@@ -240,6 +245,7 @@ async function startServer() {
     }
 
     const uid = req.user?.uid ?? 'unknown';
+    let reservedAuditTokens = 0;
 
     // Resolve the LLM provider (visitor key > server key > rule-based).
     // This happens BEFORE any SSE headers, so errors stay plain JSON.
@@ -266,6 +272,7 @@ async function startServer() {
       if (!reserved.allowed) {
         return res.status(429).json({ error: reserved.reason });
       }
+      reservedAuditTokens = tokens;
     }
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -315,6 +322,7 @@ async function startServer() {
       sendEvent('report', report);
       res.end();
     } catch (err) {
+      if (reservedAuditTokens > 0) quota.refundAudit(uid, reservedAuditTokens);
       const message = err instanceof Error ? err.message : 'Audit failed unexpectedly.';
       sendEvent('error', { message });
       res.end();
@@ -322,6 +330,8 @@ async function startServer() {
   });
 
   app.post('/api/audit/followup', requireAuth, async (req: AuthRequest, res) => {
+    let refundTokens = 0;
+    let refundUid = 'unknown';
     try {
       const question =
         typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 2000) : '';
@@ -379,6 +389,8 @@ async function startServer() {
       if (!reserved.allowed) {
         return res.status(429).json({ error: reserved.reason });
       }
+      refundTokens = tokens;
+      refundUid = uid;
 
       const result = await askAuditFollowup(resolved.provider, {
         projectName,
@@ -393,6 +405,7 @@ async function startServer() {
 
       res.json(result);
     } catch (err) {
+      if (refundTokens > 0) quota.refundAudit(refundUid, refundTokens);
       const message = err instanceof Error ? err.message : 'Failed to answer follow-up question.';
       const status = message.includes('GEMINI_API_KEY') || message.includes('LLM provider') ? 503 : 500;
       res.status(status).json({ error: message });

@@ -75,6 +75,17 @@ export function bundleChars(files: Array<{ content: string }>): number {
   return files.reduce((total, f) => total + (f.content?.length ?? 0), 0);
 }
 
+// The auditor clips the bundle to MAX_AUDIT_CONTEXT_CHARS (160k chars,
+// src/utils/fileFilter.ts) before anything is sent to a model, so the
+// estimate must cap at the same size. Estimating from the raw upload
+// charged a 99-file package ~1.57M tokens for a ~174k-token audit and
+// blocked the owner mid-day (2026-12-15).
+export const MAX_ESTIMATED_BUNDLE_CHARS = 160_000;
+
+export function estimatedBundleChars(files: Array<{ content: string }>): number {
+  return Math.min(bundleChars(files), MAX_ESTIMATED_BUNDLE_CHARS);
+}
+
 /**
  * Estimated tokens for a full audit run. The bundle goes to 3 parallel
  * phase calls; a 4th persona-detect call runs when no personas were given.
@@ -86,7 +97,7 @@ export function estimateAuditTokens(
 ): number {
   const calls = hasPersonas ? 3 : 4;
   const perCall =
-    estimateTokensFromChars(bundleChars(files)) +
+    estimateTokensFromChars(estimatedBundleChars(files)) +
     limits.promptOverheadPerCall +
     limits.outputReservePerCall;
   return calls * perCall;
@@ -98,7 +109,7 @@ export function estimateDetectTokens(
   limits: QuotaLimits = DEFAULT_QUOTA_LIMITS
 ): number {
   return (
-    estimateTokensFromChars(bundleChars(files)) +
+    estimateTokensFromChars(estimatedBundleChars(files)) +
     limits.promptOverheadPerCall +
     limits.outputReservePerCall
   );
@@ -112,7 +123,7 @@ export function estimateFollowupTokens(
   limits: QuotaLimits = DEFAULT_QUOTA_LIMITS
 ): number {
   return (
-    estimateTokensFromChars(bundleChars(files) + questionChars + historyChars) +
+    estimateTokensFromChars(estimatedBundleChars(files) + questionChars + historyChars) +
     limits.promptOverheadPerCall +
     limits.outputReservePerCall
   );
@@ -189,6 +200,17 @@ export class DailyQuota {
       remainingTokens: this.limits.tokensPerDay - entry.tokensUsed,
       remainingAudits: this.limits.auditsPerDay - entry.auditsUsed,
     };
+  }
+
+  /**
+   * Give back a reservation whose model call failed (provider busy,
+   * timeout, bad response). Failed calls must not eat the day's budget —
+   * free-model 429s otherwise burn credits for no report (2026-12-15).
+   */
+  refundAudit(uid: string, tokens: number): void {
+    const entry = this.entryFor(uid);
+    entry.tokensUsed = Math.max(0, entry.tokensUsed - tokens);
+    entry.auditsUsed = Math.max(0, entry.auditsUsed - 1);
   }
 
   /**

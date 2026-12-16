@@ -25,21 +25,23 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600;700&family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
       rel="stylesheet"
     />
   </head>
   <body class="bg-[#0B0F17] text-slate-100 antialiased selection:bg-blue-500/30 selection:text-blue-100">
     <div id="root">
-      <p style="font-family: system-ui, sans-serif; color: #94A3B8; text-align: center; padding: 4rem 1rem" aria-busy="true">
-        Loading StackAudit AI…
-      </p>
+      <main style="font-family: system-ui, sans-serif; text-align: center; padding: 4rem 1rem" aria-busy="true">
+        <h1 style="color: #E2E8F0; font-size: 1.5rem; margin: 0 0 0.5rem">StackAudit AI</h1>
+        <p id="boot-status" style="color: #94A3B8; margin: 0">Loading StackAudit AI…</p>
+      </main>
     </div>
     <noscript>
       <p style="font-family: system-ui, sans-serif; color: #E2E8F0; text-align: center; padding: 2rem 1rem">
         StackAudit AI needs JavaScript to run audits. Enable JavaScript and reload this page.
       </p>
     </noscript>
+    <script src="/boot-fallback.js" defer></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

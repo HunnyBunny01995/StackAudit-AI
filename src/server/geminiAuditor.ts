@@ -12,6 +12,7 @@ import type {
   UserPersona,
 } from '../types/audit';
 import { selectFilesForAuditBudget } from '../utils/fileFilter';
+import { parseModelJson } from './jsonRepair';
 
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
   let lastError: unknown;
@@ -56,25 +57,43 @@ async function generateStructured(
 ): Promise<string> {
   const level = args.config.thinkingConfig.thinkingLevel;
   const thinking = level === ThinkingLevel.HIGH ? 'high' : level === ThinkingLevel.LOW ? 'low' : 'medium';
-  return provider.generateJson({
+  const first = await provider.generateJson({
     systemPrompt: args.config.systemInstruction,
     userPrompt: args.contents,
     schema: args.config.responseSchema,
     thinking,
   });
+  if (parseModelJson(first)) return first;
+
+  // Free models sometimes answer in prose or broken JSON. One retry
+  // with an explicit format demand rescues most of those audits
+  // instead of failing the whole run.
+  const second = await provider.generateJson({
+    systemPrompt: args.config.systemInstruction,
+    userPrompt:
+      `${args.contents}\n\nIMPORTANT: Your previous reply was not valid JSON. ` +
+      'Reply with ONLY the JSON object matching the schema — no markdown fences, ' +
+      'no commentary before or after, no trailing commas.',
+    schema: args.config.responseSchema,
+    thinking,
+  });
+  return second;
 }
 
-/** Parse model JSON, throwing a clear error (not a bare SyntaxError) on bad output. */
+/**
+ * Parse model JSON tolerantly (fences, prose, trailing commas,
+ * truncation — see jsonRepair.ts), throwing a clear error only when
+ * nothing usable can be recovered.
+ */
 function parseJsonOrThrow(text: string, label: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse((text ?? '{}').trim());
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('not an object');
-    }
-    return parsed as Record<string, unknown>;
-  } catch {
-    throw new Error(`The audit model returned invalid JSON for ${label}. The audit was not completed.`);
+  const parsed = parseModelJson(text ?? '');
+  if (!parsed) {
+    throw new Error(
+      `The audit model returned invalid JSON for ${label}, even after a retry. ` +
+        'The audit was not completed — run it again; free models vary run to run.'
+    );
   }
+  return parsed;
 }
 
 function buildCodebaseBundleText(

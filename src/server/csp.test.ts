@@ -17,3 +17,19 @@ test('CSP script-src allows apis.google.com for Firebase sign-in', () => {
   const source = readFileSync(serverPath, 'utf8');
   assert.match(source, /"script-src 'self' https:\/\/apis\.google\.com"/);
 });
+
+test('CSP connect-src enumerates Firebase endpoints, no googleapis wildcard', () => {
+  const serverPath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../server.ts'
+  );
+  const source = readFileSync(serverPath, 'utf8');
+  assert.doesNotMatch(source, /\*\.googleapis\.com/);
+  for (const host of [
+    'identitytoolkit.googleapis.com',
+    'securetoken.googleapis.com',
+    'firestore.googleapis.com',
+  ]) {
+    assert.match(source, new RegExp(host.replace(/\./g, '\\.')));
+  }
+});

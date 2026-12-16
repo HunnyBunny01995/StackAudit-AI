@@ -99,12 +99,19 @@ async function startServer() {
     // style-src keeps 'unsafe-inline': React style props and the motion
     // library set style attributes at runtime, which CSP would otherwise
     // block and break animations/progress bars. Scripts stay locked down.
-    // connect-src names this app's own Firebase project host instead of
-    // wildcard firebaseapp/firebaseio (no Realtime Database is used).
+    // connect-src enumerates only the Firebase endpoints this app uses
+    // (Auth: identitytoolkit + securetoken; Firestore: firestore) plus
+    // Google sign-in and this project's auth handler host. No wildcard
+    // googleapis — self-audit flagged it 2026-12-15. If sign-in or
+    // saved-workspace loading breaks, check here first.
     // Dev needs ws/wss for Vite HMR; production does not.
+    const firebaseConnect =
+      'https://identitytoolkit.googleapis.com https://securetoken.googleapis.com ' +
+      'https://firestore.googleapis.com https://accounts.google.com ' +
+      'https://stackaudit-ai-662a9.firebaseapp.com';
     const connectSrc = isProduction
-      ? "'self' https://*.googleapis.com https://accounts.google.com https://stackaudit-ai-662a9.firebaseapp.com"
-      : "'self' ws: wss: https://*.googleapis.com https://accounts.google.com https://stackaudit-ai-662a9.firebaseapp.com";
+      ? `'self' ${firebaseConnect}`
+      : `'self' ws: wss: ${firebaseConnect}`;
     const csp = [
       "default-src 'self'",
       "script-src 'self' https://apis.google.com",
